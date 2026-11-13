@@ -9,7 +9,7 @@ from core.identity import get_identity
 from memory.store import MemoryStore
 from core.tasks import TaskManager
 from agents.manager import AgentManager
-
+from core.reports import ReportManager
 
 class KAIAEngine:
     """Central application controller for KAIA."""
@@ -21,6 +21,7 @@ class KAIAEngine:
         self.memory = None
         self.tasks = None
         self.agents = None
+        self.reports = None
 
     def start(self):
         """Initialise KAIA and connect its systems."""
@@ -35,6 +36,7 @@ class KAIAEngine:
             self.memory = MemoryStore()
             self.tasks = TaskManager()
             self.agents = AgentManager()
+            self.reports = ReportManager()
 
         except Exception:
             self._close_connections()
@@ -48,6 +50,7 @@ class KAIAEngine:
         print("Memory: CONNECTED")
         print("Task management: CONNECTED")
         print("Agent management: CONNECTED")
+        print("Reports: CONNECTED")
         print("Core engine initialised successfully.")
         print("Status: ONLINE\n")
 
@@ -60,10 +63,16 @@ class KAIAEngine:
     def _close_connections(self):
         """Close all available database connections."""
 
-        for component in (self.agents, self.tasks, self.memory):
+        for component in (
+            self.reports,
+            self.agents,
+            self.tasks,
+            self.memory
+        ):
             if component is not None:
                 component.close()
 
+        self.reports = None
         self.agents = None
         self.tasks = None
         self.memory = None
@@ -78,6 +87,7 @@ class KAIAEngine:
             "memory_connected": self.memory is not None,
             "tasks_connected": self.tasks is not None,
             "agents_connected": self.agents is not None,
+            "reports_connected": self.reports is not None,
             "status": "ONLINE" if self.running else "OFFLINE",
         }
 
@@ -143,6 +153,56 @@ class KAIAEngine:
 
         return success
 
+    # REPORT OPERATIONS
+
+    def submit_agent_report(
+        self,
+        task_id,
+        agent_id,
+        outcome,
+        content
+    ):
+        """Submit a report from a registered agent."""
+
+        self._check_running()
+
+        agent = self.agents.get_agent(agent_id)
+
+        if agent is None:
+            raise ValueError("Agent does not exist.")
+
+        if agent["status"] != "active":
+            raise ValueError("Agent is not active.")
+
+        task = self.tasks.get_task(task_id)
+
+        if task is None:
+            raise ValueError("Task does not exist.")
+
+        if task["assigned_to"] != agent["name"]:
+            raise ValueError("Task is not assigned to this agent.")
+
+        return self.reports.submit_report(
+            task_id,
+            agent_id,
+            agent["name"],
+            outcome,
+            content
+        )
+
+    def get_agent_reports(
+        self,
+        task_id=None,
+        agent_id=None
+    ):
+        """Retrieve agent work reports."""
+
+        self._check_running()
+
+        return self.reports.list_reports(
+            task_id,
+            agent_id
+        )
     # AGENT OPERATIONS
 
     def register_agent(
