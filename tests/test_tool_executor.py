@@ -2,10 +2,12 @@ from agents.manager import AgentManager
 from agents.permission_manager import PermissionManager
 from tools.registry import ToolRegistry
 from tools.executor import ToolExecutor
+from tools.audit import ToolAuditManager
 
 
 agents = AgentManager()
 permissions = PermissionManager()
+audit = ToolAuditManager(":memory:")
 
 registry = ToolRegistry()
 
@@ -19,8 +21,6 @@ def example_tool():
 
 
 try:
-    agent = agents.get_agent(1)
-
     registry.register_tool(
         "example",
         example_tool,
@@ -30,7 +30,8 @@ try:
     executor = ToolExecutor(
         registry,
         agents,
-        permissions
+        permissions,
+        audit
     )
 
     print("\n--- TOOL EXECUTOR TESTS ---")
@@ -72,7 +73,25 @@ try:
     except PermissionError:
         print("Revoked permission: PASSED")
 
+    # Check the audit history.
+    entries = audit.list_entries()
+
+    print("Total audit entries:", len(entries))
+    print(
+        "Attempted executions:",
+        sum(e["outcome"] == "attempted" for e in entries)
+    )
+    print(
+        "Successful executions:",
+        sum(e["outcome"] == "success" for e in entries)
+    )
+    print(
+        "Denied executions:",
+        sum(e["outcome"] == "denied" for e in entries)
+    )
+
 finally:
+    audit.close()
     permissions.close()
     agents.close()
 
