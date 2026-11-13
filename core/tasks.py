@@ -152,7 +152,12 @@ class TaskManager:
         """Change a task's status."""
 
         valid_statuses = [
-            "pending", "in_progress", "completed", "cancelled"
+            "pending",
+            "in_progress",
+            "completed",
+            "cancelled",
+            "blocked",
+            "failed"
         ]
 
         if status not in valid_statuses:
