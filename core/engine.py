@@ -8,6 +8,7 @@ Initialises and coordinates KAIA's core components.
 from core.identity import get_identity
 from memory.store import MemoryStore
 from core.tasks import TaskManager
+from agents.manager import AgentManager
 
 
 class KAIAEngine:
@@ -16,8 +17,10 @@ class KAIAEngine:
     def __init__(self):
         self.identity = get_identity()
         self.running = False
+
         self.memory = None
         self.tasks = None
+        self.agents = None
 
     def start(self):
         """Initialise KAIA and connect its systems."""
@@ -31,10 +34,10 @@ class KAIAEngine:
         try:
             self.memory = MemoryStore()
             self.tasks = TaskManager()
+            self.agents = AgentManager()
+
         except Exception:
-            if self.memory is not None:
-                self.memory.close()
-                self.memory = None
+            self._close_connections()
             raise
 
         self.running = True
@@ -44,8 +47,26 @@ class KAIAEngine:
         print(f"Operating role: {self.identity['role']}")
         print("Memory: CONNECTED")
         print("Task management: CONNECTED")
+        print("Agent management: CONNECTED")
         print("Core engine initialised successfully.")
         print("Status: ONLINE\n")
+
+    def _check_running(self):
+        """Ensure KAIA is running before accessing systems."""
+
+        if not self.running:
+            raise RuntimeError("KAIA is not running.")
+
+    def _close_connections(self):
+        """Close all available database connections."""
+
+        for component in (self.agents, self.tasks, self.memory):
+            if component is not None:
+                component.close()
+
+        self.agents = None
+        self.tasks = None
+        self.memory = None
 
     def get_status(self):
         """Return the current application status."""
@@ -56,14 +77,9 @@ class KAIAEngine:
             "running": self.running,
             "memory_connected": self.memory is not None,
             "tasks_connected": self.tasks is not None,
+            "agents_connected": self.agents is not None,
             "status": "ONLINE" if self.running else "OFFLINE",
         }
-
-    def _check_running(self):
-        """Ensure KAIA is running before using its systems."""
-
-        if not self.running:
-            raise RuntimeError("KAIA is not running.")
 
     # MEMORY OPERATIONS
 
@@ -107,6 +123,66 @@ class KAIAEngine:
         self._check_running()
         return self.tasks.update_status(task_id, status)
 
+    def assign_task(self, task_id, agent_id):
+        """Assign a task to an active specialist agent."""
+
+        self._check_running()
+
+        agent = self.agents.get_agent(agent_id)
+
+        if agent is None:
+            raise ValueError("Agent does not exist.")
+
+        if agent["status"] != "active":
+            raise ValueError("Agent is not active.")
+
+        success = self.tasks.assign_task(
+            task_id,
+            agent["name"]
+        )
+
+        return success
+
+    # AGENT OPERATIONS
+
+    def register_agent(
+        self,
+        name,
+        department,
+        role,
+        description="",
+        capabilities=None
+    ):
+        self._check_running()
+
+        return self.agents.register_agent(
+            name,
+            department,
+            role,
+            description,
+            capabilities
+        )
+
+    def get_agent(self, agent_id):
+        self._check_running()
+        return self.agents.get_agent(agent_id)
+
+    def list_agents(self, department=None, status=None):
+        self._check_running()
+
+        return self.agents.list_agents(
+            department,
+            status
+        )
+
+    def update_agent_status(self, agent_id, status):
+        self._check_running()
+
+        return self.agents.update_status(
+            agent_id,
+            status
+        )
+
     def stop(self):
         """Safely shut down KAIA."""
 
@@ -114,11 +190,7 @@ class KAIAEngine:
             print("KAIA is already offline.")
             return
 
-        self.memory.close()
-        self.tasks.close()
-
-        self.memory = None
-        self.tasks = None
+        self._close_connections()
         self.running = False
 
         print("KAIA has shut down safely.")
@@ -132,6 +204,7 @@ def main():
     try:
         kaia.start()
         print("System status:", kaia.get_status())
+
     finally:
         if kaia.running:
             kaia.stop()

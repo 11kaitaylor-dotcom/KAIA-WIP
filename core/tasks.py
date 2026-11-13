@@ -127,6 +127,27 @@ class TaskManager:
 
         return [dict(row) for row in rows]
 
+    def assign_task(self, task_id, assigned_to):
+        """Assign a task to a person or agent."""
+
+        assigned_to = assigned_to.strip()
+
+        if not assigned_to:
+            raise ValueError("Assignee cannot be empty.")
+
+        cursor = self.connection.execute(
+            """
+            UPDATE tasks
+            SET assigned_to = ?
+            WHERE id = ?
+            """,
+            (assigned_to, task_id)
+        )
+
+        self.connection.commit()
+
+        return cursor.rowcount > 0
+
     def update_status(self, task_id, status):
         """Change a task's status."""
 
