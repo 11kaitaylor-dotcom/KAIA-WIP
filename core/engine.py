@@ -155,6 +155,7 @@ class KAIAEngine:
 
     # REPORT OPERATIONS
 
+
     def submit_agent_report(
         self,
         task_id,
@@ -162,7 +163,7 @@ class KAIAEngine:
         outcome,
         content
     ):
-        """Submit a report from a registered agent."""
+        """Submit a report and update the task lifecycle."""
 
         self._check_running()
 
@@ -182,13 +183,35 @@ class KAIAEngine:
         if task["assigned_to"] != agent["name"]:
             raise ValueError("Task is not assigned to this agent.")
 
-        return self.reports.submit_report(
+        if task["status"] in ("completed", "cancelled"):
+            raise ValueError("Task is already closed.")
+
+        outcome = outcome.lower().strip()
+
+        status_mapping = {
+            "progress": "in_progress",
+            "completed": "completed",
+            "blocked": "blocked",
+            "failed": "failed"
+        }
+
+        if outcome not in status_mapping:
+            raise ValueError("Invalid report outcome.")
+
+        report_id = self.reports.submit_report(
             task_id,
             agent_id,
             agent["name"],
             outcome,
             content
         )
+
+        self.tasks.update_status(
+            task_id,
+            status_mapping[outcome]
+        )
+
+        return report_id
 
     def get_agent_reports(
         self,
