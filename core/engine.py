@@ -1,4 +1,3 @@
-
 """
 KAIA Core - Application Engine
 
@@ -10,6 +9,7 @@ from memory.store import MemoryStore
 from core.tasks import TaskManager
 from agents.manager import AgentManager
 from core.reports import ReportManager
+from agents.permission_manager import PermissionManager
 
 class KAIAEngine:
     """Central application controller for KAIA."""
@@ -21,8 +21,8 @@ class KAIAEngine:
         self.memory = None
         self.tasks = None
         self.agents = None
-        self.reports = None
-
+        self.reports =None
+        self.permissions = None
     def start(self):
         """Initialise KAIA and connect its systems."""
 
@@ -36,6 +36,7 @@ class KAIAEngine:
             self.memory = MemoryStore()
             self.tasks = TaskManager()
             self.agents = AgentManager()
+            self.permissions = PermissionManager()
             self.reports = ReportManager()
 
         except Exception:
@@ -65,6 +66,7 @@ class KAIAEngine:
 
         for component in (
             self.reports,
+            self.permissions,
             self.agents,
             self.tasks,
             self.memory
@@ -73,6 +75,7 @@ class KAIAEngine:
                 component.close()
 
         self.reports = None
+        self.permissions = None
         self.agents = None
         self.tasks = None
         self.memory = None
@@ -88,6 +91,7 @@ class KAIAEngine:
             "tasks_connected": self.tasks is not None,
             "agents_connected": self.agents is not None,
             "reports_connected": self.reports is not None,
+            "permissions_connected": self.permissions is not None,
             "status": "ONLINE" if self.running else "OFFLINE",
         }
 
