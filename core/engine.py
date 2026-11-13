@@ -270,6 +270,35 @@ class KAIAEngine:
             status
         )
 
+    # PERMISSION OPERATIONS
+
+    def check_agent_permission(self, agent_id, permission):
+        """Check whether an agent has a specific permission."""
+
+        self._check_running()
+
+        return self.permissions.check_permission(
+            agent_id,
+            permission
+        )
+
+    def get_agent_permissions(self, agent_id):
+        """Retrieve an agent's granted permissions."""
+
+        self._check_running()
+
+        return self.permissions.list_permissions(
+            agent_id
+        )
+
+    def get_permission_audit(self, agent_id=None):
+        """Retrieve permission change history."""
+
+        self._check_running()
+
+        return self.permissions.get_audit_log(
+            agent_id
+        )
     def stop(self):
         """Safely shut down KAIA."""
 
