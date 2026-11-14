@@ -1,4 +1,5 @@
 from core.engine import KAIAEngine
+from agents.authority import create_ceo_authority
 
 
 def example_tool():
@@ -32,7 +33,7 @@ try:
     kaia.permissions.grant_permission(
         1,
         "research.web",
-        "CEO"
+        create_ceo_authority()
     )
 
     result = kaia.execute_tool(1, "example")
@@ -52,7 +53,7 @@ try:
     kaia.permissions.revoke_permission(
         1,
         "research.web",
-        "CEO"
+        create_ceo_authority()
     )
 
 finally:

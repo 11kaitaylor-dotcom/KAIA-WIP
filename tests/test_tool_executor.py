@@ -3,6 +3,7 @@ from agents.permission_manager import PermissionManager
 from tools.registry import ToolRegistry
 from tools.executor import ToolExecutor
 from tools.audit import ToolAuditManager
+from agents.authority import create_ceo_authority
 
 
 agents = AgentManager()
@@ -52,7 +53,7 @@ try:
     permissions.grant_permission(
         1,
         "research.web",
-        "CEO"
+        create_ceo_authority()
     )
 
     result = executor.execute(1, "example")
@@ -64,7 +65,7 @@ try:
     permissions.revoke_permission(
         1,
         "research.web",
-        "CEO"
+        create_ceo_authority()
     )
 
     try:

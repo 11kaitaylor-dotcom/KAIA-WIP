@@ -13,7 +13,7 @@ from agents.permissions import (
     PERMISSION_CATALOG,
     KAIA_DELEGABLE_PERMISSIONS,
 )
-
+from agents.authority import AuthorityContext
 
 class PermissionManager:
     """Manages agent permissions and authority."""
@@ -60,22 +60,23 @@ class PermissionManager:
 
         self.connection.commit()
 
-    def _validate_actor(self, actor, permission):
-        """Check whether an authority can grant a permission."""
+    def _validate_authority(self, authority, permission):
+        """Validate authority to manage a permission."""
 
-        if actor == "CEO":
-            return
+        if not isinstance(authority, AuthorityContext):
+            raise PermissionError(
+                "A valid authority context is required."
+            )
 
-        if actor == "KAIA":
-            if permission not in KAIA_DELEGABLE_PERMISSIONS:
-                raise PermissionError(
-                    "KAIA cannot delegate this permission."
-                )
-            return
+        if not authority.can_manage_permissions():
+            raise PermissionError(
+                "This authority cannot manage permissions."
+            )
 
-        raise PermissionError(
-            "This actor cannot manage permissions."
-        )
+        if not authority.can_delegate(permission):
+            raise PermissionError(
+                "This authority cannot delegate this permission."
+            )
 
     def _validate_permission(self, permission):
         """Ensure the permission exists in the catalogue."""
@@ -93,16 +94,11 @@ class PermissionManager:
 
         return row is not None
 
-    def grant_permission(
-        self,
-        agent_id,
-        permission,
-        actor
-    ):
+    def grant_permission(self, agent_id, permission, authority):
         """Grant a permission to an agent."""
 
         self._validate_permission(permission)
-        self._validate_actor(actor, permission)
+        self._validate_authority(authority, permission)
 
         if not self._agent_exists(agent_id):
             raise ValueError("Agent does not exist.")
@@ -136,7 +132,7 @@ class PermissionManager:
                 (
                     agent_id,
                     permission,
-                    actor,
+                    authority.principal,
                     created_at
                 )
             )
@@ -155,7 +151,7 @@ class PermissionManager:
                 (
                     agent_id,
                     permission,
-                    actor,
+                    authority.principal,
                     created_at
                 )
             )
@@ -166,12 +162,12 @@ class PermissionManager:
         self,
         agent_id,
         permission,
-        actor
+        authority
     ):
         """Revoke an existing permission."""
 
         self._validate_permission(permission)
-        self._validate_actor(actor, permission)
+        self._validate_authority(authority, permission)
 
         if not self._agent_exists(agent_id):
             raise ValueError("Agent does not exist.")
@@ -214,7 +210,7 @@ class PermissionManager:
                 (
                     agent_id,
                     permission,
-                    actor,
+                    authority.principal,
                     created_at
                 )
             )
