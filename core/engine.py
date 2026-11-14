@@ -10,6 +10,9 @@ from core.tasks import TaskManager
 from agents.manager import AgentManager
 from core.reports import ReportManager
 from agents.permission_manager import PermissionManager
+from tools.registry import ToolRegistry
+from tools.executor import ToolExecutor
+from tools.audit import ToolAuditManager
 
 class KAIAEngine:
     """Central application controller for KAIA."""
@@ -21,8 +24,11 @@ class KAIAEngine:
         self.memory = None
         self.tasks = None
         self.agents = None
-        self.reports =None
+        self.reports = None
         self.permissions = None
+        self.tool_registry = None
+        self.tool_audit = None
+        self.tool_executor = None
     def start(self):
         """Initialise KAIA and connect its systems."""
 
@@ -36,8 +42,16 @@ class KAIAEngine:
             self.memory = MemoryStore()
             self.tasks = TaskManager()
             self.agents = AgentManager()
-            self.permissions = PermissionManager()
             self.reports = ReportManager()
+            self.permissions = PermissionManager()
+            self.tool_registry = ToolRegistry()
+            self.tool_audit = ToolAuditManager()
+            self.tool_executor = ToolExecutor(
+                self.tool_registry,
+                self.agents,
+                self.permissions,
+                self.tool_audit
+            )
 
         except Exception:
             self._close_connections()
@@ -65,6 +79,7 @@ class KAIAEngine:
         """Close all available database connections."""
 
         for component in (
+            self.tool_audit,
             self.reports,
             self.permissions,
             self.agents,
@@ -76,6 +91,9 @@ class KAIAEngine:
 
         self.reports = None
         self.permissions = None
+        self.tool_registry = None
+        self.tool_audit = None
+        self.tool_executor = None
         self.agents = None
         self.tasks = None
         self.memory = None
@@ -92,6 +110,9 @@ class KAIAEngine:
             "agents_connected": self.agents is not None,
             "reports_connected": self.reports is not None,
             "permissions_connected": self.permissions is not None,
+            "tool_registry_connected": self.tool_registry is not None,
+            "tool_audit_connected": self.tool_audit is not None,
+            "tool_executor_connected": self.tool_executor is not None,
             "status": "ONLINE" if self.running else "OFFLINE",
         }
 
@@ -298,6 +319,22 @@ class KAIAEngine:
 
         return self.permissions.get_audit_log(
             agent_id
+        )
+        # TOOL OPERATIONS
+
+    def list_tools(self):
+        """List tools available to KAIA."""
+        self._check_running()
+        return self.tool_registry.list_tools()
+
+    def execute_tool(self, agent_id, tool_name, *args, **kwargs):
+        """Execute a tool through permission checks and auditing."""
+        self._check_running()
+        return self.tool_executor.execute(
+            agent_id,
+            tool_name,
+            *args,
+            **kwargs
         )
     def stop(self):
         """Safely shut down KAIA."""
