@@ -17,9 +17,18 @@ from tools.audit import ToolAuditManager
 class KAIAEngine:
     """Central application controller for KAIA."""
 
-    def __init__(self):
+    def __init__(
+        self,
+        agent_db_path=None,
+        grant_public_key=None,
+        tool_audit_db_path=None
+    ):
         self.identity = get_identity()
         self.running = False
+
+        self.agent_db_path = agent_db_path
+        self.grant_public_key = grant_public_key
+        self.tool_audit_db_path = tool_audit_db_path
 
         self.memory = None
         self.tasks = None
@@ -29,6 +38,7 @@ class KAIAEngine:
         self.tool_registry = None
         self.tool_audit = None
         self.tool_executor = None
+
     def start(self):
         """Initialise KAIA and connect its systems."""
 
@@ -41,11 +51,18 @@ class KAIAEngine:
         try:
             self.memory = MemoryStore()
             self.tasks = TaskManager()
-            self.agents = AgentManager()
             self.reports = ReportManager()
-            self.permissions = PermissionManager()
+            self.agents = AgentManager(
+                db_path=self.agent_db_path
+            )
+            self.permissions = PermissionManager(
+                db_path=self.agent_db_path,
+                grant_public_key=self.grant_public_key
+            )
             self.tool_registry = ToolRegistry()
-            self.tool_audit = ToolAuditManager()
+            self.tool_audit = ToolAuditManager(
+                db_path=self.tool_audit_db_path
+            )
             self.tool_executor = ToolExecutor(
                 self.tool_registry,
                 self.agents,
