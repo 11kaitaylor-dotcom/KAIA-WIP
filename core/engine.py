@@ -10,6 +10,7 @@ from core.tasks import TaskManager
 from agents.manager import AgentManager
 from core.reports import ReportManager
 from agents.permission_manager import PermissionManager
+from agents.sessions import SessionManager
 from tools.registry import ToolRegistry
 from tools.executor import ToolExecutor
 from tools.audit import ToolAuditManager
@@ -21,7 +22,8 @@ class KAIAEngine:
         self,
         agent_db_path=None,
         grant_public_key=None,
-        tool_audit_db_path=None
+        tool_audit_db_path=None,
+        session_ttl=SessionManager.DEFAULT_TTL
     ):
         self.identity = get_identity()
         self.running = False
@@ -29,6 +31,7 @@ class KAIAEngine:
         self.agent_db_path = agent_db_path
         self.grant_public_key = grant_public_key
         self.tool_audit_db_path = tool_audit_db_path
+        self.session_ttl = session_ttl
 
         self.memory = None
         self.tasks = None
@@ -38,6 +41,7 @@ class KAIAEngine:
         self.tool_registry = None
         self.tool_audit = None
         self.tool_executor = None
+        self.sessions = None
 
     def start(self):
         """Initialise KAIA and connect its systems."""
@@ -63,11 +67,16 @@ class KAIAEngine:
             self.tool_audit = ToolAuditManager(
                 db_path=self.tool_audit_db_path
             )
+            self.sessions = SessionManager(
+                self.agents,
+                ttl=self.session_ttl
+            )
             self.tool_executor = ToolExecutor(
                 self.tool_registry,
                 self.agents,
                 self.permissions,
-                self.tool_audit
+                self.tool_audit,
+                self.sessions
             )
 
         except Exception:
@@ -96,6 +105,7 @@ class KAIAEngine:
         """Close all available database connections."""
 
         for component in (
+            self.sessions,
             self.tool_audit,
             self.reports,
             self.permissions,
@@ -106,6 +116,7 @@ class KAIAEngine:
             if component is not None:
                 component.close()
 
+        self.sessions = None
         self.reports = None
         self.permissions = None
         self.tool_registry = None
@@ -130,6 +141,7 @@ class KAIAEngine:
             "tool_registry_connected": self.tool_registry is not None,
             "tool_audit_connected": self.tool_audit is not None,
             "tool_executor_connected": self.tool_executor is not None,
+            "sessions_connected": self.sessions is not None,
             "status": "ONLINE" if self.running else "OFFLINE",
         }
 
@@ -303,10 +315,16 @@ class KAIAEngine:
     def update_agent_status(self, agent_id, status):
         self._check_running()
 
-        return self.agents.update_status(
+        updated = self.agents.update_status(
             agent_id,
             status
         )
+
+        # A paused or retired agent must not keep acting on an old session.
+        if updated and status != "active":
+            self.sessions.end_agent(agent_id)
+
+        return updated
 
     # PERMISSION OPERATIONS
 
@@ -344,11 +362,33 @@ class KAIAEngine:
         self._check_running()
         return self.tool_registry.list_tools()
 
-    def execute_tool(self, agent_id, tool_name, *args, **kwargs):
-        """Execute a tool through permission checks and auditing."""
+    # AGENT SESSIONS
+
+    def open_agent_session(self, agent_id):
+        """
+        Open the session an agent's tool calls will run under.
+
+        This is a trust boundary. Call it only from KAIA's own host code,
+        never from anything driven by model output or tool results: whoever
+        holds a session acts as that agent.
+        """
+        self._check_running()
+        return self.sessions.open(agent_id)
+
+    def close_agent_session(self, session):
+        """End one agent session. Returns True if it was live."""
+        self._check_running()
+        return self.sessions.end(session)
+
+    def execute_tool(self, session, tool_name, *args, **kwargs):
+        """
+        Execute a tool through permission checks and auditing.
+
+        The agent is identified by its session, never by a caller-supplied ID.
+        """
         self._check_running()
         return self.tool_executor.execute(
-            agent_id,
+            session,
             tool_name,
             *args,
             **kwargs

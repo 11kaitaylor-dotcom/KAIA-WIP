@@ -15,6 +15,19 @@ from unittest import mock
 from agents.authentication import AuthenticationManager
 
 
+class FakeClock:
+    """A clock the test controls, so expiry can be tested without waiting."""
+
+    def __init__(self, start=1000.0):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
 def sign_challenge(challenge, key):
     """Sign an authentication challenge with the given private key."""
 

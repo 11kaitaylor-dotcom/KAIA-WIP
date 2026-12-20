@@ -4,6 +4,8 @@ KAIA Tool Executor
 Controls, authorises and audits tool execution by agents.
 """
 
+from agents.sessions import SessionError
+
 
 class ToolExecutor:
     """Executes tools after checking agent permissions."""
@@ -13,15 +15,41 @@ class ToolExecutor:
         registry,
         agent_manager,
         permission_manager,
-        audit_manager
+        audit_manager,
+        session_manager
     ):
         self.registry = registry
         self.agents = agent_manager
         self.permissions = permission_manager
         self.audit = audit_manager
+        self.sessions = session_manager
 
-    def execute(self, agent_id, tool_name, *args, **kwargs):
-        """Execute and audit a tool request."""
+    def execute(self, session, tool_name, *args, **kwargs):
+        """
+        Execute and audit a tool request made under an agent session.
+
+        The acting agent is whoever the session belongs to in the session
+        manager's own table. The caller cannot name an agent: a bare agent ID,
+        a forged handle or an ended session is refused and audited.
+        """
+
+        try:
+            agent_id = self.sessions.resolve(session)
+
+        except SessionError as error:
+            self.audit.record(
+                None,
+                tool_name,
+                "attempted",
+                "Tool execution requested."
+            )
+            self.audit.record(
+                None,
+                tool_name,
+                "denied",
+                str(error)
+            )
+            raise
 
         self.audit.record(
             agent_id,
