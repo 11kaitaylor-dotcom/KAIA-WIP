@@ -1,214 +1,195 @@
-
+import sqlite3
 import tempfile
+import unittest
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
 )
 
-from agents.manager import AgentManager
 from agents.authentication import AuthenticationManager
-from agents.authority_manager import AuthorityManager
+from agents.authority_manager import AuthorityError, AuthorityManager
+from agents.manager import AgentManager
 from agents.permission_manager import PermissionManager
+from tests.helpers import issue_grant
+
+PERMISSION = "research.web"
 
 
-temp_dir = tempfile.TemporaryDirectory()
-db_path = Path(temp_dir.name) / "kaia_test.db"
-auth_db_path = Path(temp_dir.name) / "auth_test.db"
+class AuthorityGrantTests(unittest.TestCase):
 
-ceo_private_key = Ed25519PrivateKey.generate()
-ceo_public_key = ceo_private_key.public_key()
-grant_private_key = Ed25519PrivateKey.generate()
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
 
-agents = AgentManager(db_path=db_path)
-authentication = None
-permissions = None
+        db_path = Path(temp.name) / "kaia.db"
 
-print("\n--- KAIA AUTHORITY GRANT TESTS ---")
+        self.ceo_key = Ed25519PrivateKey.generate()
 
+        self.agents = AgentManager(db_path=db_path)
+        self.addCleanup(self.agents.close)
 
-def create_grant(authority, agent_id, action, permission):
-    scope = f"{permission}:agent_{agent_id}"
+        self.authentication = AuthenticationManager(
+            self.ceo_key.public_key(),
+            db_path=Path(temp.name) / "authentication.db",
+        )
+        self.addCleanup(self.authentication.close)
 
-    challenge = authentication.create_challenge(
-        "CEO",
-        action,
-        scope,
-    )
+        self.authority = AuthorityManager(
+            self.authentication,
+            Ed25519PrivateKey.generate(),
+        )
 
-    message = AuthenticationManager.encode_challenge(
-        challenge["challenge_id"],
-        challenge["principal"],
-        challenge["action"],
-        challenge["scope"],
-        challenge["nonce"],
-    )
+        self.permissions = PermissionManager(
+            db_path=db_path,
+            grant_public_key=self.authority.public_key,
+        )
+        self.addCleanup(self.permissions.close)
 
-    return authority.create_grant(
-        challenge["challenge_id"],
-        ceo_private_key.sign(message),
-        action,
-        agent_id,
-        permission,
-    )
+        self.agent_id = self.agents.register_agent(
+            "Test Research Staff",
+            "Research",
+            "Research Specialist",
+        )
 
-
-try:
-    agent_id = agents.register_agent(
-        "Test Research Staff",
-        "Research",
-        "Research Specialist",
-    )
-
-    authentication = AuthenticationManager(
-        ceo_public_key,
-        db_path=auth_db_path,
-    )
-
-    authority = AuthorityManager(
-        authentication,
-        grant_private_key,
-    )
-
-    permissions = PermissionManager(
-        db_path=db_path,
-        grant_public_key=authority.public_key,
-    )
-
-    permission = "research.web"
-
-    # Test 1: Grant a permission.
-    grant = create_grant(
-        authority,
-        agent_id,
-        "grant_permission",
-        permission,
-    )
-
-    result = permissions.grant_permission(
-        agent_id,
-        permission,
-        grant,
-    )
-
-    print("Permission granted:", result)
-    print(
-        "Permission active:",
-        permissions.check_permission(agent_id, permission),
-    )
-
-    # Test 2: Reject replay.
-    try:
-        permissions.grant_permission(
-            agent_id,
+    def grant(self, action, permission=PERMISSION):
+        return issue_grant(
+            self.authentication,
+            self.authority,
+            self.ceo_key,
+            self.agent_id,
+            action,
             permission,
+        )
+
+    def give_permission(self):
+        return self.permissions.grant_permission(
+            self.agent_id,
+            PERMISSION,
+            self.grant("grant_permission"),
+        )
+
+    def test_grant_activates_the_permission(self):
+        self.assertFalse(
+            self.permissions.check_permission(self.agent_id, PERMISSION)
+        )
+
+        self.assertTrue(self.give_permission())
+
+        self.assertTrue(
+            self.permissions.check_permission(self.agent_id, PERMISSION)
+        )
+
+    def test_grant_cannot_be_replayed(self):
+        grant = self.grant("grant_permission")
+
+        self.permissions.grant_permission(
+            self.agent_id,
+            PERMISSION,
             grant,
         )
-        print("Grant replay rejection: FAILED")
-    except Exception:
-        print("Grant replay rejection: PASSED")
 
-    # Test 3: Verify audit entry.
-    audit = permissions.get_audit_log(agent_id)
+        with self.assertRaises(AuthorityError):
+            self.permissions.grant_permission(
+                self.agent_id,
+                PERMISSION,
+                grant,
+            )
 
-    print(
-        "Grant audit recorded:",
-        len(audit) == 1 and audit[0]["action"] == "granted",
-    )
+    def test_grant_is_audited(self):
+        self.give_permission()
 
-    # Test 4: Revoke the permission.
-    revoke_grant = create_grant(
-        authority,
-        agent_id,
-        "revoke_permission",
-        permission,
-    )
+        audit = self.permissions.get_audit_log(self.agent_id)
 
-    result = permissions.revoke_permission(
-        agent_id,
-        permission,
-        revoke_grant,
-    )
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(audit[0]["action"], "granted")
+        self.assertEqual(audit[0]["permission"], PERMISSION)
+        self.assertEqual(audit[0]["performed_by"], "CEO")
 
-    print("Permission revoked:", result)
-    print(
-        "Permission inactive:",
-        not permissions.check_permission(agent_id, permission),
-    )
+    def test_revoke_deactivates_the_permission(self):
+        self.give_permission()
 
-    # Test 5: Verify revoke audit entry.
-    audit = permissions.get_audit_log(agent_id)
+        result = self.permissions.revoke_permission(
+            self.agent_id,
+            PERMISSION,
+            self.grant("revoke_permission"),
+        )
 
-    print(
-        "Revoke audit recorded:",
-        len(audit) == 2 and audit[0]["action"] == "revoked",
-    )
+        self.assertTrue(result)
+        self.assertFalse(
+            self.permissions.check_permission(self.agent_id, PERMISSION)
+        )
 
-    # Test 6: Revoke grant replay.
-    try:
-        permissions.revoke_permission(
-            agent_id,
-            permission,
+    def test_revoke_is_audited(self):
+        self.give_permission()
+
+        self.permissions.revoke_permission(
+            self.agent_id,
+            PERMISSION,
+            self.grant("revoke_permission"),
+        )
+
+        audit = self.permissions.get_audit_log(self.agent_id)
+
+        self.assertEqual(len(audit), 2)
+        self.assertEqual(audit[0]["action"], "revoked")
+        self.assertEqual(audit[1]["action"], "granted")
+
+    def test_revoke_cannot_be_replayed(self):
+        self.give_permission()
+
+        revoke_grant = self.grant("revoke_permission")
+
+        self.permissions.revoke_permission(
+            self.agent_id,
+            PERMISSION,
             revoke_grant,
         )
-        print("Revoke replay rejection: FAILED")
-    except Exception:
-        print("Revoke replay rejection: PASSED")
 
-    # Test 7: Failed action must not consume its grant.
-    # The agent does not currently have this permission.
-    rollback_grant = create_grant(
-        authority,
-        agent_id,
-        "grant_permission",
-        "files.read",
-    )
+        with self.assertRaises(AuthorityError):
+            self.permissions.revoke_permission(
+                self.agent_id,
+                PERMISSION,
+                revoke_grant,
+            )
 
-    permissions.connection.execute(
-        """
-        CREATE TRIGGER reject_files_read
-        BEFORE INSERT ON agent_permissions
-        WHEN NEW.permission = 'files.read'
-        BEGIN
-            SELECT RAISE(ABORT, 'Simulated database failure');
-        END;
-        """
-    )
+    def test_failed_grant_does_not_consume_the_grant(self):
+        rollback_grant = self.grant("grant_permission", "files.read")
 
-    permissions.connection.commit()
-
-    try:
-        permissions.grant_permission(
-            agent_id,
-            "files.read",
-            rollback_grant,
+        # Make the permission insert fail part-way through the transaction.
+        self.permissions.connection.execute(
+            """
+            CREATE TRIGGER reject_files_read
+            BEFORE INSERT ON agent_permissions
+            WHEN NEW.permission = 'files.read'
+            BEGIN
+                SELECT RAISE(ABORT, 'Simulated database failure');
+            END;
+            """
         )
-        print("Transaction failure handling: FAILED")
-    except Exception:
-        print("Transaction failure handling: PASSED")
+        self.permissions.connection.commit()
 
-    usage = permissions.connection.execute(
-        """
-        SELECT grant_id
-        FROM authority_grant_usage
-        WHERE grant_id = ?
-        """,
-        (rollback_grant["payload"]["grant_id"],),
-    ).fetchone()
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.permissions.grant_permission(
+                self.agent_id,
+                "files.read",
+                rollback_grant,
+            )
 
-    print(
-        "Failed grant consumption rolled back:",
-        usage is None,
-    )
+        usage = self.permissions.connection.execute(
+            """
+            SELECT grant_id
+            FROM authority_grant_usage
+            WHERE grant_id = ?
+            """,
+            (rollback_grant["payload"]["grant_id"],),
+        ).fetchone()
 
-finally:
-    if permissions is not None:
-        permissions.close()
+        self.assertIsNone(usage)
+        self.assertFalse(
+            self.permissions.check_permission(self.agent_id, "files.read")
+        )
 
-    if authentication is not None:
-        authentication.close()
 
-    agents.close()
-    temp_dir.cleanup()
-
-print("TEST COMPLETE")
+if __name__ == "__main__":
+    unittest.main()

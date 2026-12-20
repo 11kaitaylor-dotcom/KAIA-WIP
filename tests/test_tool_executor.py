@@ -1,189 +1,154 @@
-
 import tempfile
+import unittest
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
 )
 
-from agents.manager import AgentManager
 from agents.authentication import AuthenticationManager
 from agents.authority_manager import AuthorityManager
+from agents.manager import AgentManager
 from agents.permission_manager import PermissionManager
-
-from tools.registry import ToolRegistry
-from tools.executor import ToolExecutor
+from tests.helpers import issue_grant
 from tools.audit import ToolAuditManager
+from tools.executor import ToolExecutor
+from tools.registry import ToolRegistry
+
+PERMISSION = "research.web"
 
 
-temp_dir = tempfile.TemporaryDirectory()
-db_path = Path(temp_dir.name) / "kaia_test.db"
-auth_db_path = Path(temp_dir.name) / "auth_test.db"
+class ToolExecutorTests(unittest.TestCase):
 
-ceo_private_key = Ed25519PrivateKey.generate()
-ceo_public_key = ceo_private_key.public_key()
-grant_private_key = Ed25519PrivateKey.generate()
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
 
-agents = AgentManager(db_path=db_path)
-authentication = None
-permissions = None
-audit = ToolAuditManager(":memory:")
+        db_path = Path(temp.name) / "kaia.db"
 
-execution_count = 0
+        self.ceo_key = Ed25519PrivateKey.generate()
+
+        self.agents = AgentManager(db_path=db_path)
+        self.addCleanup(self.agents.close)
+
+        self.authentication = AuthenticationManager(
+            self.ceo_key.public_key(),
+            db_path=Path(temp.name) / "authentication.db",
+        )
+        self.addCleanup(self.authentication.close)
+
+        self.authority = AuthorityManager(
+            self.authentication,
+            Ed25519PrivateKey.generate(),
+        )
+
+        self.permissions = PermissionManager(
+            db_path=db_path,
+            grant_public_key=self.authority.public_key,
+        )
+        self.addCleanup(self.permissions.close)
+
+        self.audit = ToolAuditManager(":memory:")
+        self.addCleanup(self.audit.close)
+
+        self.calls = 0
+
+        def example_tool():
+            self.calls += 1
+            return "EXECUTED"
+
+        self.registry = ToolRegistry()
+        self.registry.register_tool("example", example_tool, PERMISSION)
+
+        self.executor = ToolExecutor(
+            self.registry,
+            self.agents,
+            self.permissions,
+            self.audit,
+        )
+
+        self.agent_id = self.agents.register_agent(
+            "Executor Test Staff",
+            "Research",
+            "Research Specialist",
+        )
+
+    def grant(self, action):
+        return issue_grant(
+            self.authentication,
+            self.authority,
+            self.ceo_key,
+            self.agent_id,
+            action,
+            PERMISSION,
+        )
+
+    def give_permission(self):
+        self.permissions.grant_permission(
+            self.agent_id,
+            PERMISSION,
+            self.grant("grant_permission"),
+        )
+
+    def take_permission_away(self):
+        self.permissions.revoke_permission(
+            self.agent_id,
+            PERMISSION,
+            self.grant("revoke_permission"),
+        )
+
+    def count(self, outcome):
+        return sum(
+            entry["outcome"] == outcome
+            for entry in self.audit.list_entries()
+        )
+
+    def test_agent_without_permission_is_blocked(self):
+        with self.assertRaises(PermissionError):
+            self.executor.execute(self.agent_id, "example")
+
+        self.assertEqual(self.calls, 0)
+
+    def test_agent_with_permission_runs_the_tool(self):
+        self.give_permission()
+
+        result = self.executor.execute(self.agent_id, "example")
+
+        self.assertEqual(result, "EXECUTED")
+        self.assertEqual(self.calls, 1)
+
+    def test_revoked_permission_blocks_the_tool_again(self):
+        self.give_permission()
+        self.executor.execute(self.agent_id, "example")
+        self.take_permission_away()
+
+        with self.assertRaises(PermissionError):
+            self.executor.execute(self.agent_id, "example")
+
+        self.assertEqual(self.calls, 1)
+
+    def test_unknown_tool_is_refused_and_audited(self):
+        with self.assertRaises(ValueError):
+            self.executor.execute(self.agent_id, "no_such_tool")
+
+        self.assertEqual(self.count("failed"), 1)
+
+    def test_audit_history_covers_the_whole_sequence(self):
+        with self.assertRaises(PermissionError):
+            self.executor.execute(self.agent_id, "example")
+
+        self.give_permission()
+        self.executor.execute(self.agent_id, "example")
+        self.take_permission_away()
+
+        with self.assertRaises(PermissionError):
+            self.executor.execute(self.agent_id, "example")
+
+        self.assertEqual(len(self.audit.list_entries()), 6)
+        self.assertEqual(self.count("attempted"), 3)
+        self.assertEqual(self.count("success"), 1)
+        self.assertEqual(self.count("denied"), 2)
 
 
-def example_tool():
-    global execution_count
-    execution_count += 1
-    return "EXECUTED"
-
-
-def create_grant(authority, agent_id, action, permission):
-    scope = f"{permission}:agent_{agent_id}"
-
-    challenge = authentication.create_challenge(
-        "CEO",
-        action,
-        scope,
-    )
-
-    message = AuthenticationManager.encode_challenge(
-        challenge["challenge_id"],
-        challenge["principal"],
-        challenge["action"],
-        challenge["scope"],
-        challenge["nonce"],
-    )
-
-    return authority.create_grant(
-        challenge["challenge_id"],
-        ceo_private_key.sign(message),
-        action,
-        agent_id,
-        permission,
-    )
-
-
-try:
-    agent_id = agents.register_agent(
-        "Executor Test Staff",
-        "Research",
-        "Research Specialist",
-    )
-
-    authentication = AuthenticationManager(
-        ceo_public_key,
-        db_path=auth_db_path,
-    )
-
-    authority = AuthorityManager(
-        authentication,
-        grant_private_key,
-    )
-
-    permissions = PermissionManager(
-        db_path=db_path,
-        grant_public_key=authority.public_key,
-    )
-
-    registry = ToolRegistry()
-
-    registry.register_tool(
-        "example",
-        example_tool,
-        "research.web",
-    )
-
-    executor = ToolExecutor(
-        registry,
-        agents,
-        permissions,
-        audit,
-    )
-
-    print("\n--- TOOL EXECUTOR TESTS ---")
-
-    # An agent without permission must be blocked.
-    try:
-        executor.execute(agent_id, "example")
-        print("Unauthorised execution: FAILED")
-    except PermissionError:
-        print("Unauthorised execution: PASSED")
-
-    print(
-        "Function remained unexecuted:",
-        execution_count == 0,
-    )
-
-    # Grant permission using signed CEO authority.
-    grant = create_grant(
-        authority,
-        agent_id,
-        "grant_permission",
-        "research.web",
-    )
-
-    permissions.grant_permission(
-        agent_id,
-        "research.web",
-        grant,
-    )
-
-    result = executor.execute(agent_id, "example")
-
-    print("Authorised execution:", result)
-    print("Execution count:", execution_count)
-
-    # Revoke permission using a new signed grant.
-    revoke_grant = create_grant(
-        authority,
-        agent_id,
-        "revoke_permission",
-        "research.web",
-    )
-
-    permissions.revoke_permission(
-        agent_id,
-        "research.web",
-        revoke_grant,
-    )
-
-    try:
-        executor.execute(agent_id, "example")
-        print("Revoked permission: FAILED")
-    except PermissionError:
-        print("Revoked permission: PASSED")
-
-    # Check the tool execution audit history.
-    entries = audit.list_entries()
-
-    print("Total audit entries:", len(entries))
-
-    print(
-        "Attempted executions:",
-        sum(e["outcome"] == "attempted" for e in entries),
-    )
-
-    print(
-        "Successful executions:",
-        sum(e["outcome"] == "success" for e in entries),
-    )
-
-    print(
-        "Denied executions:",
-        sum(e["outcome"] == "denied" for e in entries),
-    )
-
-finally:
-    audit.close()
-
-    if permissions is not None:
-        permissions.close()
-
-    if authentication is not None:
-        authentication.close()
-
-    agents.close()
-    temp_dir.cleanup()
-
-print("\nTEST COMPLETE")
+if __name__ == "__main__":
+    unittest.main()

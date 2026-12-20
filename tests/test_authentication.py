@@ -1,176 +1,127 @@
-import os
 import tempfile
 import time
+import unittest
+from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
 )
 
 from agents.authentication import (
-    AuthenticationManager,
     AuthenticationError,
+    AuthenticationManager,
 )
+from tests.helpers import sign_challenge
 
 
-private_key = Ed25519PrivateKey.generate()
-public_key = private_key.public_key()
+class AuthenticationTests(unittest.TestCase):
 
-temp_file = tempfile.NamedTemporaryFile(delete=False)
-db_path = temp_file.name
-temp_file.close()
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
 
-manager = AuthenticationManager(
-    public_key,
-    db_path=db_path,
-)
+        self.db_path = Path(temp.name) / "authentication.db"
+        self.private_key = Ed25519PrivateKey.generate()
+        self.public_key = self.private_key.public_key()
 
-
-def sign_challenge(challenge, key=private_key):
-    message = AuthenticationManager.encode_challenge(
-        challenge["challenge_id"],
-        challenge["principal"],
-        challenge["action"],
-        challenge["scope"],
-        challenge["nonce"],
-    )
-
-    return key.sign(message)
-
-
-print("\n--- KAIA AUTHENTICATION TESTS ---")
-
-try:
-    # Test 1: Valid authentication.
-    challenge = manager.create_challenge(
-        "CEO",
-        "grant_permission",
-        "research.web:agent_1",
-    )
-
-    signature = sign_challenge(challenge)
-
-    result = manager.verify_challenge(
-        challenge["challenge_id"],
-        signature,
-    )
-
-    print("Valid signature:", result["principal"] == "CEO")
-
-    # Test 2: Invalid signature.
-    challenge = manager.create_challenge(
-        "CEO",
-        "grant_permission",
-        "research.web:agent_2",
-    )
-
-    wrong_key = Ed25519PrivateKey.generate()
-    wrong_signature = sign_challenge(challenge, wrong_key)
-
-    try:
-        manager.verify_challenge(
-            challenge["challenge_id"],
-            wrong_signature,
+        self.manager = AuthenticationManager(
+            self.public_key,
+            db_path=self.db_path,
         )
-        print("Invalid signature rejection: FAILED")
-    except AuthenticationError:
-        print("Invalid signature rejection: PASSED")
+        self.addCleanup(self.manager.close)
 
-    # Test 3: Replay protection.
-    challenge = manager.create_challenge(
-        "CEO",
-        "revoke_permission",
-        "research.web:agent_1",
-    )
+    def new_challenge(self, action="grant_permission", agent="agent_1"):
+        return self.manager.create_challenge(
+            "CEO",
+            action,
+            f"research.web:{agent}",
+        )
 
-    signature = sign_challenge(challenge)
+    def test_valid_signature_is_accepted(self):
+        challenge = self.new_challenge()
 
-    manager.verify_challenge(
-        challenge["challenge_id"],
-        signature,
-    )
+        result = self.manager.verify_challenge(
+            challenge["challenge_id"],
+            sign_challenge(challenge, self.private_key),
+        )
 
-    try:
-        manager.verify_challenge(
+        self.assertEqual(result["principal"], "CEO")
+        self.assertEqual(result["action"], "grant_permission")
+        self.assertEqual(result["scope"], "research.web:agent_1")
+
+    def test_invalid_signature_is_rejected(self):
+        challenge = self.new_challenge()
+        wrong_key = Ed25519PrivateKey.generate()
+
+        with self.assertRaises(AuthenticationError):
+            self.manager.verify_challenge(
+                challenge["challenge_id"],
+                sign_challenge(challenge, wrong_key),
+            )
+
+    def test_replayed_challenge_is_rejected(self):
+        challenge = self.new_challenge(action="revoke_permission")
+        signature = sign_challenge(challenge, self.private_key)
+
+        self.manager.verify_challenge(
             challenge["challenge_id"],
             signature,
         )
-        print("Replay protection: FAILED")
-    except AuthenticationError:
-        print("Replay protection: PASSED")
 
-    # Test 4: Expired challenge.
-    challenge = manager.create_challenge(
-        "CEO",
-        "grant_permission",
-        "research.web:agent_3",
-    )
+        with self.assertRaises(AuthenticationError):
+            self.manager.verify_challenge(
+                challenge["challenge_id"],
+                signature,
+            )
 
-    manager.connection.execute(
-        """
-        UPDATE authentication_challenges
-        SET expires_at = ?
-        WHERE challenge_id = ?
-        """,
-        (time.time() - 1, challenge["challenge_id"]),
-    )
+    def test_expired_challenge_is_rejected(self):
+        challenge = self.new_challenge(agent="agent_3")
 
-    manager.connection.commit()
-
-    try:
-        manager.verify_challenge(
-            challenge["challenge_id"],
-            sign_challenge(challenge),
+        self.manager.connection.execute(
+            """
+            UPDATE authentication_challenges
+            SET expires_at = ?
+            WHERE challenge_id = ?
+            """,
+            (time.time() - 1, challenge["challenge_id"]),
         )
-        print("Expiry protection: FAILED")
-    except AuthenticationError:
-        print("Expiry protection: PASSED")
+        self.manager.connection.commit()
 
-    # Test 5: Challenge ID tampering.
-    challenge = manager.create_challenge(
-        "CEO",
-        "grant_permission",
-        "research.web:agent_4",
-    )
+        with self.assertRaises(AuthenticationError):
+            self.manager.verify_challenge(
+                challenge["challenge_id"],
+                sign_challenge(challenge, self.private_key),
+            )
 
-    signature = sign_challenge(challenge)
+    def test_unknown_challenge_id_is_rejected(self):
+        challenge = self.new_challenge(agent="agent_4")
+        signature = sign_challenge(challenge, self.private_key)
 
-    try:
-        manager.verify_challenge(
-            "tampered-challenge-id",
+        with self.assertRaises(AuthenticationError):
+            self.manager.verify_challenge(
+                "tampered-challenge-id",
+                signature,
+            )
+
+    def test_challenge_survives_a_restart(self):
+        challenge = self.new_challenge(agent="agent_5")
+        signature = sign_challenge(challenge, self.private_key)
+
+        self.manager.close()
+
+        restarted = AuthenticationManager(
+            self.public_key,
+            db_path=self.db_path,
+        )
+        self.addCleanup(restarted.close)
+
+        result = restarted.verify_challenge(
+            challenge["challenge_id"],
             signature,
         )
-        print("Challenge ID protection: FAILED")
-    except AuthenticationError:
-        print("Challenge ID protection: PASSED")
 
-    # Test 6: Persistence across manager restarts.
-    challenge = manager.create_challenge(
-        "CEO",
-        "grant_permission",
-        "research.web:agent_5",
-    )
+        self.assertEqual(result["principal"], "CEO")
 
-    signature = sign_challenge(challenge)
 
-    manager.close()
-
-    manager = AuthenticationManager(
-        public_key,
-        db_path=db_path,
-    )
-
-    result = manager.verify_challenge(
-        challenge["challenge_id"],
-        signature,
-    )
-
-    print(
-        "Persistence across restart:",
-        result["principal"] == "CEO",
-    )
-
-finally:
-    manager.close()
-    os.unlink(db_path)
-
-print("TEST COMPLETE")
+if __name__ == "__main__":
+    unittest.main()

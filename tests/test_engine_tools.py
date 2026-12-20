@@ -1,140 +1,146 @@
-
 import tempfile
+import unittest
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
 )
 
-from core.engine import KAIAEngine
 from agents.authentication import AuthenticationManager
 from agents.authority_manager import AuthorityManager
+from core.engine import KAIAEngine
+from tests.helpers import isolated_engine_databases, issue_grant, quiet
+
+PERMISSION = "research.web"
 
 
 def example_tool():
     return "TOOL EXECUTED THROUGH KAIA"
 
 
-def main():
-    print("\n--- KAIA ENGINE TOOL TESTS ---")
+class EngineToolTests(unittest.TestCase):
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        temp_path = Path(temp_dir)
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        temp_path = Path(temp.name)
 
-        agent_db = temp_path / "agents.db"
-        audit_db = temp_path / "tool_audit.db"
-        auth_db = temp_path / "authentication.db"
+        patch = isolated_engine_databases(temp_path)
+        patch.__enter__()
+        self.addCleanup(patch.__exit__, None, None, None)
 
-        ceo_private_key = Ed25519PrivateKey.generate()
-        grant_private_key = Ed25519PrivateKey.generate()
+        self.ceo_key = Ed25519PrivateKey.generate()
 
-        authentication = AuthenticationManager(
-            ceo_private_key.public_key(),
-            db_path=auth_db,
+        self.authentication = AuthenticationManager(
+            self.ceo_key.public_key(),
+            db_path=temp_path / "authentication.db",
+        )
+        self.addCleanup(self.authentication.close)
+
+        self.authority = AuthorityManager(
+            self.authentication,
+            Ed25519PrivateKey.generate(),
         )
 
-        authority = AuthorityManager(
-            authentication,
-            grant_private_key,
+        self.kaia = KAIAEngine(
+            agent_db_path=temp_path / "agents.db",
+            grant_public_key=self.authority.public_key,
+            tool_audit_db_path=temp_path / "tool_audit.db",
         )
 
-        kaia = KAIAEngine(
-            agent_db_path=agent_db,
-            grant_public_key=authority.public_key,
-            tool_audit_db_path=audit_db,
+        with quiet():
+            self.kaia.start()
+
+        self.addCleanup(self.stop_engine)
+
+        self.staff_id = self.kaia.agents.register_agent(
+            "Engine Integration Test Staff",
+            "Research",
+            "Research Specialist",
         )
 
-        try:
-            kaia.start()
+        self.kaia.tool_registry.register_tool(
+            "example",
+            example_tool,
+            PERMISSION,
+            "Test tool",
+        )
 
-            staff_id = kaia.agents.register_agent(
-                "Engine Integration Test Staff",
-                "Research",
-                "Research Specialist",
-            )
+    def stop_engine(self):
+        if self.kaia.running:
+            with quiet():
+                self.kaia.stop()
 
-            kaia.tool_registry.register_tool(
-                "example",
-                example_tool,
-                "research.web",
-                "Test tool",
-            )
+    def grant(self, action):
+        return issue_grant(
+            self.authentication,
+            self.authority,
+            self.ceo_key,
+            self.staff_id,
+            action,
+            PERMISSION,
+        )
 
-            print("Registered tools:", kaia.list_tools())
+    def give_permission(self):
+        self.kaia.permissions.grant_permission(
+            self.staff_id,
+            PERMISSION,
+            self.grant("grant_permission"),
+        )
 
-            try:
-                kaia.execute_tool(staff_id, "example")
-                print("Unauthorised execution: FAILED")
-            except PermissionError:
-                print("Unauthorised execution: PASSED")
+    def outcomes(self):
+        return [
+            entry["outcome"]
+            for entry in self.kaia.tool_audit.list_entries()
+        ]
 
-            def create_grant(action):
-                permission = "research.web"
-                scope = f"{permission}:agent_{staff_id}"
+    def test_registered_tool_is_listed_without_its_function(self):
+        self.assertEqual(
+            self.kaia.list_tools(),
+            [
+                {
+                    "name": "example",
+                    "required_permission": PERMISSION,
+                    "description": "Test tool",
+                }
+            ],
+        )
 
-                challenge = authentication.create_challenge(
-                    "CEO",
-                    action,
-                    scope,
-                )
+    def test_unauthorised_execution_is_blocked(self):
+        with self.assertRaises(PermissionError):
+            self.kaia.execute_tool(self.staff_id, "example")
 
-                message = AuthenticationManager.encode_challenge(
-                    challenge["challenge_id"],
-                    challenge["principal"],
-                    challenge["action"],
-                    challenge["scope"],
-                    challenge["nonce"],
-                )
+    def test_authorised_execution_runs_and_is_audited(self):
+        self.give_permission()
 
-                return authority.create_grant(
-                    challenge["challenge_id"],
-                    ceo_private_key.sign(message),
-                    action,
-                    staff_id,
-                    permission,
-                )
+        result = self.kaia.execute_tool(self.staff_id, "example")
 
-            grant = create_grant("grant_permission")
+        self.assertEqual(result, "TOOL EXECUTED THROUGH KAIA")
+        self.assertEqual(self.outcomes(), ["success", "attempted"])
 
-            kaia.permissions.grant_permission(
-                staff_id,
-                "research.web",
-                grant,
-            )
+    def test_denied_attempt_is_audited(self):
+        with self.assertRaises(PermissionError):
+            self.kaia.execute_tool(self.staff_id, "example")
 
-            result = kaia.execute_tool(staff_id, "example")
-            print("Authorised execution:", result)
+        self.assertEqual(self.outcomes(), ["denied", "attempted"])
 
-            entries = kaia.tool_audit.list_entries()
+    def test_revoked_permission_blocks_execution(self):
+        self.give_permission()
 
-            print("Audit entries:", len(entries))
-            print(
-                "Successful execution recorded:",
-                any(entry["outcome"] == "success" for entry in entries),
-            )
+        self.assertEqual(
+            self.kaia.execute_tool(self.staff_id, "example"),
+            "TOOL EXECUTED THROUGH KAIA",
+        )
 
-            revoke_grant = create_grant("revoke_permission")
+        self.kaia.permissions.revoke_permission(
+            self.staff_id,
+            PERMISSION,
+            self.grant("revoke_permission"),
+        )
 
-            kaia.permissions.revoke_permission(
-                staff_id,
-                "research.web",
-                revoke_grant,
-            )
-
-            try:
-                kaia.execute_tool(staff_id, "example")
-                print("Revoked permission: FAILED")
-            except PermissionError:
-                print("Revoked permission: PASSED")
-
-        finally:
-            if kaia.running:
-                kaia.stop()
-
-            authentication.close()
-
-    print("\nTEST COMPLETE")
+        with self.assertRaises(PermissionError):
+            self.kaia.execute_tool(self.staff_id, "example")
 
 
 if __name__ == "__main__":
-    main()
+    unittest.main()

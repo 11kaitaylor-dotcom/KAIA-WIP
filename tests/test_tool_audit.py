@@ -1,66 +1,69 @@
+import unittest
+
 from tools.audit import ToolAuditManager
 
 
-audit = ToolAuditManager(":memory:")
+class ToolAuditTests(unittest.TestCase):
 
-try:
-    print("\n--- TOOL AUDIT TESTS ---")
+    def setUp(self):
+        self.audit = ToolAuditManager(":memory:")
+        self.addCleanup(self.audit.close)
 
-    first = audit.record(
-        1,
-        "web_search",
-        "success",
-        "Search completed"
-    )
-
-    second = audit.record(
-        1,
-        "file_read",
-        "denied",
-        "Missing permission"
-    )
-
-    audit.record(
-        2,
-        "code_execute",
-        "failed",
-        "Execution error"
-    )
-
-    print("First entry ID:", first)
-    print("Second entry ID:", second)
-
-    entries = audit.list_entries()
-
-    print("Total entries:", len(entries))
-
-    print(
-        "Agent 1 entries:",
-        len(audit.list_entries(agent_id=1))
-    )
-
-    print(
-        "Latest outcome:",
-        entries[0]["outcome"]
-    )
-
-    print(
-        "Denied action recorded:",
-        any(
-            entry["outcome"] == "denied"
-            for entry in entries
+    def record_sample_entries(self):
+        first = self.audit.record(
+            1,
+            "web_search",
+            "success",
+            "Search completed",
         )
-    )
-
-    print(
-        "Failed action recorded:",
-        any(
-            entry["outcome"] == "failed"
-            for entry in entries
+        second = self.audit.record(
+            1,
+            "file_read",
+            "denied",
+            "Missing permission",
         )
-    )
+        third = self.audit.record(
+            2,
+            "code_execute",
+            "failed",
+            "Execution error",
+        )
 
-finally:
-    audit.close()
+        return first, second, third
 
-print("\nTEST COMPLETE")
+    def test_entries_get_increasing_ids(self):
+        first, second, third = self.record_sample_entries()
+
+        self.assertEqual((first, second, third), (1, 2, 3))
+
+    def test_all_entries_are_listed_newest_first(self):
+        self.record_sample_entries()
+
+        entries = self.audit.list_entries()
+
+        self.assertEqual(len(entries), 3)
+        self.assertEqual(entries[0]["outcome"], "failed")
+        self.assertEqual(entries[0]["tool_name"], "code_execute")
+        self.assertEqual(entries[-1]["outcome"], "success")
+
+    def test_entries_can_be_filtered_by_agent(self):
+        self.record_sample_entries()
+
+        entries = self.audit.list_entries(agent_id=1)
+
+        self.assertEqual(len(entries), 2)
+        self.assertTrue(all(entry["agent_id"] == 1 for entry in entries))
+
+    def test_denied_and_failed_actions_are_recorded(self):
+        self.record_sample_entries()
+
+        outcomes = {
+            entry["outcome"] for entry in self.audit.list_entries()
+        }
+
+        self.assertIn("denied", outcomes)
+        self.assertIn("failed", outcomes)
+
+
+if __name__ == "__main__":
+    unittest.main()

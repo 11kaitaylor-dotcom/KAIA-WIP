@@ -1,239 +1,135 @@
-
-import base64
 import tempfile
 import time
+import unittest
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
 )
 
-from agents.authentication import (
-    AuthenticationManager,
-)
+from agents.authentication import AuthenticationManager
 from agents.authority_manager import (
-    AuthorityManager,
     AuthorityError,
+    AuthorityManager,
 )
+from tests.helpers import issue_grant, sign_challenge
 
 
-CEO_PRIVATE_KEY = Ed25519PrivateKey.generate()
-CEO_PUBLIC_KEY = CEO_PRIVATE_KEY.public_key()
+class AuthorityManagerTests(unittest.TestCase):
 
-GRANT_PRIVATE_KEY = Ed25519PrivateKey.generate()
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
 
-TEMP_DIR = tempfile.TemporaryDirectory()
-DB_PATH = Path(TEMP_DIR.name) / "authentication.db"
+        self.ceo_key = Ed25519PrivateKey.generate()
+        self.grant_key = Ed25519PrivateKey.generate()
 
-authentication_manager = AuthenticationManager(
-    CEO_PUBLIC_KEY,
-    db_path=DB_PATH,
-)
-
-authority_manager = AuthorityManager(
-    authentication_manager,
-    GRANT_PRIVATE_KEY,
-)
-
-
-def create_authenticated_grant(
-    action="grant_permission",
-    agent_id=1,
-    permission="research.web",
-    key=CEO_PRIVATE_KEY,
-):
-    scope = f"{permission}:agent_{agent_id}"
-
-    challenge = authentication_manager.create_challenge(
-        "CEO",
-        action,
-        scope,
-    )
-
-    message = AuthenticationManager.encode_challenge(
-        challenge["challenge_id"],
-        challenge["principal"],
-        challenge["action"],
-        challenge["scope"],
-        challenge["nonce"],
-    )
-
-    authentication_signature = key.sign(message)
-
-    return authority_manager.create_grant(
-        challenge["challenge_id"],
-        authentication_signature,
-        action,
-        agent_id,
-        permission,
-    )
-
-
-print("\n--- KAIA AUTHORITY MANAGER TESTS ---")
-
-try:
-    # Test 1: Valid CEO authentication and grant.
-    grant = create_authenticated_grant()
-
-    valid = AuthorityManager.verify_grant(
-        grant,
-        authority_manager.public_key,
-        "grant_permission",
-        1,
-        "research.web",
-    )
-
-    print("Valid CEO grant:", valid)
-
-    # Test 2: Invalid authentication signature.
-    challenge = authentication_manager.create_challenge(
-        "CEO",
-        "grant_permission",
-        "research.web:agent_2",
-    )
-
-    wrong_key = Ed25519PrivateKey.generate()
-
-    message = AuthenticationManager.encode_challenge(
-        challenge["challenge_id"],
-        challenge["principal"],
-        challenge["action"],
-        challenge["scope"],
-        challenge["nonce"],
-    )
-
-    try:
-        authority_manager.create_grant(
-            challenge["challenge_id"],
-            wrong_key.sign(message),
-            "grant_permission",
-            2,
-            "research.web",
+        self.authentication = AuthenticationManager(
+            self.ceo_key.public_key(),
+            db_path=Path(temp.name) / "authentication.db",
         )
-        print("Invalid authentication rejection: FAILED")
-    except AuthorityError:
-        print("Invalid authentication rejection: PASSED")
+        self.addCleanup(self.authentication.close)
 
-    # Test 3: Grant signature tampering.
-    tampered_grant = {
-        "payload": dict(grant["payload"]),
-        "signature": grant["signature"],
-    }
-
-    tampered_grant["payload"]["permission"] = "finance.transact"
-
-    try:
-        AuthorityManager.verify_grant(
-            tampered_grant,
-            authority_manager.public_key,
-            "grant_permission",
-            1,
-            "finance.transact",
+        self.authority = AuthorityManager(
+            self.authentication,
+            self.grant_key,
         )
-        print("Grant tampering rejection: FAILED")
-    except AuthorityError:
-        print("Grant tampering rejection: PASSED")
 
-    # Test 4: Wrong target agent.
-    try:
-        AuthorityManager.verify_grant(
+    def grant(self, agent_id=1, permission="research.web",
+              action="grant_permission", authority=None):
+        return issue_grant(
+            self.authentication,
+            authority or self.authority,
+            self.ceo_key,
+            agent_id,
+            action,
+            permission,
+        )
+
+    def verify(self, grant, agent_id=1, permission="research.web",
+               action="grant_permission"):
+        return AuthorityManager.verify_grant(
             grant,
-            authority_manager.public_key,
-            "grant_permission",
-            2,
-            "research.web",
+            self.authority.public_key,
+            action,
+            agent_id,
+            permission,
         )
-        print("Wrong target rejection: FAILED")
-    except AuthorityError:
-        print("Wrong target rejection: PASSED")
 
-    # Test 5: Wrong permission.
-    try:
-        AuthorityManager.verify_grant(
-            grant,
-            authority_manager.public_key,
+    def test_valid_ceo_grant_is_accepted(self):
+        self.assertTrue(self.verify(self.grant()))
+
+    def test_invalid_authentication_signature_is_rejected(self):
+        challenge = self.authentication.create_challenge(
+            "CEO",
             "grant_permission",
-            1,
-            "files.read",
+            "research.web:agent_2",
         )
-        print("Wrong permission rejection: FAILED")
-    except AuthorityError:
-        print("Wrong permission rejection: PASSED")
+        wrong_key = Ed25519PrivateKey.generate()
 
-    # Test 6: Expired grant.
-    short_authority = AuthorityManager(
-        authentication_manager,
-        GRANT_PRIVATE_KEY,
-        grant_ttl=1,
-    )
+        with self.assertRaises(AuthorityError):
+            self.authority.create_grant(
+                challenge["challenge_id"],
+                sign_challenge(challenge, wrong_key),
+                "grant_permission",
+                2,
+                "research.web",
+            )
 
-    scope = "research.web:agent_3"
+    def test_tampered_grant_is_rejected(self):
+        grant = self.grant()
 
-    challenge = authentication_manager.create_challenge(
-        "CEO",
-        "grant_permission",
-        scope,
-    )
+        tampered = {
+            "payload": dict(grant["payload"]),
+            "signature": grant["signature"],
+        }
+        tampered["payload"]["permission"] = "finance.transact"
 
-    message = AuthenticationManager.encode_challenge(
-        challenge["challenge_id"],
-        challenge["principal"],
-        challenge["action"],
-        challenge["scope"],
-        challenge["nonce"],
-    )
+        with self.assertRaises(AuthorityError):
+            self.verify(tampered, permission="finance.transact")
 
-    expired_grant = short_authority.create_grant(
-        challenge["challenge_id"],
-        CEO_PRIVATE_KEY.sign(message),
-        "grant_permission",
-        3,
-        "research.web",
-    )
+    def test_grant_for_another_agent_is_rejected(self):
+        grant = self.grant(agent_id=1)
 
-    time.sleep(1.1)
+        with self.assertRaises(AuthorityError):
+            self.verify(grant, agent_id=2)
 
-    try:
-        AuthorityManager.verify_grant(
-            expired_grant,
-            authority_manager.public_key,
-            "grant_permission",
-            3,
-            "research.web",
+    def test_grant_for_another_permission_is_rejected(self):
+        grant = self.grant(permission="research.web")
+
+        with self.assertRaises(AuthorityError):
+            self.verify(grant, permission="files.read")
+
+    def test_expired_grant_is_rejected(self):
+        short_lived = AuthorityManager(
+            self.authentication,
+            self.grant_key,
+            grant_ttl=1,
         )
-        print("Expired grant rejection: FAILED")
-    except AuthorityError:
-        print("Expired grant rejection: PASSED")
 
-    # Test 7: Authenticated action mismatch.
-    challenge = authentication_manager.create_challenge(
-        "CEO",
-        "revoke_permission",
-        "research.web:agent_4",
-    )
+        grant = self.grant(agent_id=3, authority=short_lived)
 
-    message = AuthenticationManager.encode_challenge(
-        challenge["challenge_id"],
-        challenge["principal"],
-        challenge["action"],
-        challenge["scope"],
-        challenge["nonce"],
-    )
+        time.sleep(1.1)
 
-    try:
-        authority_manager.create_grant(
-            challenge["challenge_id"],
-            CEO_PRIVATE_KEY.sign(message),
-            "grant_permission",
-            4,
-            "research.web",
+        with self.assertRaises(AuthorityError):
+            self.verify(grant, agent_id=3)
+
+    def test_authenticated_action_must_match_requested_action(self):
+        challenge = self.authentication.create_challenge(
+            "CEO",
+            "revoke_permission",
+            "research.web:agent_4",
         )
-        print("Action mismatch rejection: FAILED")
-    except AuthorityError:
-        print("Action mismatch rejection: PASSED")
 
-finally:
-    authentication_manager.close()
-    TEMP_DIR.cleanup()
+        with self.assertRaises(AuthorityError):
+            self.authority.create_grant(
+                challenge["challenge_id"],
+                sign_challenge(challenge, self.ceo_key),
+                "grant_permission",
+                4,
+                "research.web",
+            )
 
-print("TEST COMPLETE")
+
+if __name__ == "__main__":
+    unittest.main()
