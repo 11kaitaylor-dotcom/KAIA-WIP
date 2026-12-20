@@ -28,3 +28,7 @@ secrets/
 *.tmp
 *.bak
 
+
+# Backup files
+*.backup
+*.old

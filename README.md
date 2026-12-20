@@ -64,7 +64,29 @@ KAIA is a personal AI operating system designed to act as an intelligent assista
 
 ## Development Status
 
-Current milestone: KAIA Core v0.1
+Current version: KAIA Core v0.1.0
 
-Status: Initial development environment prepared. Core implementation not yet started.
+Current milestone: Core infrastructure and authority framework.
 
+Implemented:
+
+- Central application engine and identity.
+- Persistent SQLite-backed memory.
+- Task lifecycle and management.
+- Agent management and delegation foundations.
+- Permission management and authority controls.
+- Ed25519 cryptographic authentication.
+- Signed, action-specific authority grants.
+- Centralised tool registry and execution.
+- Tool execution auditing.
+- Automated tests covering core security and execution systems.
+
+In development:
+
+- Natural language interface.
+- Voice interaction and authentication.
+- Advanced autonomous staff coordination.
+- Expanded research and external integrations.
+- Cross-platform deployment.
+
+KAIA is actively developed. Features and architecture remain subject to change.
