@@ -7,6 +7,7 @@ Initialises and coordinates KAIA's core components.
 import time
 
 from core.identity import get_identity
+from core.trust import load_trusted_grant_key
 from memory.store import MemoryStore
 from core.tasks import TaskManager
 from agents.manager import AgentManager
@@ -486,10 +487,27 @@ class KAIAEngine:
         print("KAIA has shut down safely.")
 
 
+def build_engine(home=None):
+    """
+    Create the engine, trusting the grant key in KAIA's home folder.
+
+    The engine only ever loads a public key. The CEO's private keys are
+    opened by the CEO console (python3 -m ceo), never here. With no key set
+    up yet the engine still runs, but it cannot accept any grant.
+    """
+
+    return KAIAEngine(
+        grant_public_key=load_trusted_grant_key(home)
+    )
+
+
 def main():
     """Application entry point."""
 
-    kaia = KAIAEngine()
+    kaia = build_engine()
+
+    if kaia.grant_public_key is None:
+        print("Authority: no grant key found. Run: python3 -m ceo init")
 
     try:
         kaia.start()
