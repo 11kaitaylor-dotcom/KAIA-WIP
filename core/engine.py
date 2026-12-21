@@ -4,6 +4,8 @@ KAIA Core - Application Engine
 Initialises and coordinates KAIA's core components.
 """
 
+import time
+
 from core.identity import get_identity
 from memory.store import MemoryStore
 from core.tasks import TaskManager
@@ -23,7 +25,8 @@ class KAIAEngine:
         agent_db_path=None,
         grant_public_key=None,
         tool_audit_db_path=None,
-        session_ttl=SessionManager.DEFAULT_TTL
+        session_ttl=SessionManager.DEFAULT_TTL,
+        clock=time.time
     ):
         self.identity = get_identity()
         self.running = False
@@ -32,6 +35,7 @@ class KAIAEngine:
         self.grant_public_key = grant_public_key
         self.tool_audit_db_path = tool_audit_db_path
         self.session_ttl = session_ttl
+        self.clock = clock
 
         self.memory = None
         self.tasks = None
@@ -61,7 +65,8 @@ class KAIAEngine:
             )
             self.permissions = PermissionManager(
                 db_path=self.agent_db_path,
-                grant_public_key=self.grant_public_key
+                grant_public_key=self.grant_public_key,
+                clock=self.clock
             )
             self.tool_registry = ToolRegistry()
             self.tool_audit = ToolAuditManager(
@@ -355,7 +360,81 @@ class KAIAEngine:
         return self.permissions.get_audit_log(
             agent_id
         )
-        # TOOL OPERATIONS
+
+    # DELEGATION OPERATIONS
+
+    def delegate_permission_to_kaia(self, permission, grant):
+        """
+        Record a signed CEO delegation: KAIA may grant this one permission
+        to staff until the delegation expires. Returns the delegation ID.
+        """
+
+        self._check_running()
+
+        return self.permissions.delegate_permission(
+            permission,
+            grant
+        )
+
+    def revoke_kaia_delegation(self, permission, grant):
+        """
+        Take a delegation back with a signed CEO grant. Every staff
+        permission KAIA granted under it is withdrawn at once.
+        """
+
+        self._check_running()
+
+        return self.permissions.revoke_delegation(
+            permission,
+            grant
+        )
+
+    def kaia_grant_permission(self, agent_id, permission):
+        """
+        Grant a permission to staff as KAIA, within a CEO delegation.
+
+        This is a trust boundary: call it only from KAIA's own host code.
+        The CEO's delegation limits what it can do, but nothing here checks
+        who is calling.
+        """
+
+        self._check_running()
+
+        return self.permissions.kaia_grant_permission(
+            agent_id,
+            permission
+        )
+
+    def kaia_revoke_permission(self, agent_id, permission):
+        """
+        Revoke a permission KAIA granted, as KAIA. Same trust boundary as
+        kaia_grant_permission.
+        """
+
+        self._check_running()
+
+        return self.permissions.kaia_revoke_permission(
+            agent_id,
+            permission
+        )
+
+    def list_delegations(self, active_only=True):
+        """List the authority the CEO has delegated to KAIA."""
+
+        self._check_running()
+
+        return self.permissions.list_delegations(
+            active_only
+        )
+
+    def get_delegation_audit(self):
+        """Retrieve delegation history, including refused attempts."""
+
+        self._check_running()
+
+        return self.permissions.get_delegation_audit()
+
+    # TOOL OPERATIONS
 
     def list_tools(self):
         """List tools available to KAIA."""
@@ -393,6 +472,7 @@ class KAIAEngine:
             *args,
             **kwargs
         )
+
     def stop(self):
         """Safely shut down KAIA."""
 

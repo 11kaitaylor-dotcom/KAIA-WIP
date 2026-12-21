@@ -5,14 +5,26 @@ Every database used by a test lives in a temporary folder, so running the
 tests never touches KAIA's real databases.
 """
 
+import base64
 import contextlib
 import io
+import secrets
+import tempfile
+import time
+import unittest
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from unittest import mock
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+)
+
 from agents.authentication import AuthenticationManager
+from agents.authority_manager import AuthorityManager
+from agents.manager import AgentManager
+from agents.permission_manager import PermissionManager
 
 
 class FakeClock:
@@ -67,6 +79,184 @@ def issue_grant(
         agent_id,
         permission,
     )
+
+
+def issue_delegation_grant(
+    authentication,
+    authority,
+    ceo_key,
+    action,
+    permission,
+    duration=None,
+):
+    """Authenticate as the CEO and obtain a signed delegation grant."""
+
+    if action == "delegate_permission":
+        scope = f"{permission}:kaia:ttl_{duration}"
+    else:
+        scope = f"{permission}:kaia"
+
+    challenge = authentication.create_challenge(
+        "CEO",
+        action,
+        scope,
+    )
+
+    return authority.create_delegation_grant(
+        challenge["challenge_id"],
+        sign_challenge(challenge, ceo_key),
+        action,
+        permission,
+        duration,
+    )
+
+
+class AuthorityTestCase(unittest.TestCase):
+    """
+    A CEO key, an authority, a permission manager on a fake clock and
+    three staff agents, all in a temporary folder.
+    """
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+
+        self.db_path = Path(temp.name) / "kaia.db"
+        self.clock = FakeClock()
+
+        self.ceo_key = Ed25519PrivateKey.generate()
+        self.grant_key = Ed25519PrivateKey.generate()
+
+        self.agents = AgentManager(db_path=self.db_path)
+        self.addCleanup(self.agents.close)
+
+        self.authentication = AuthenticationManager(
+            self.ceo_key.public_key(),
+            db_path=Path(temp.name) / "authentication.db",
+        )
+        self.addCleanup(self.authentication.close)
+
+        self.authority = AuthorityManager(
+            self.authentication,
+            self.grant_key,
+        )
+
+        self.permissions = PermissionManager(
+            db_path=self.db_path,
+            grant_public_key=self.authority.public_key,
+            clock=self.clock,
+        )
+        self.addCleanup(self.permissions.close)
+
+        self.staff_a = self.agents.register_agent(
+            "Staff A", "Research", "Research Specialist"
+        )
+        self.staff_b = self.agents.register_agent(
+            "Staff B", "Research", "Research Specialist"
+        )
+        self.staff_c = self.agents.register_agent(
+            "Staff C", "Research", "Research Specialist"
+        )
+
+    def delegation_grant(self, action, permission, duration=None):
+        return issue_delegation_grant(
+            self.authentication,
+            self.authority,
+            self.ceo_key,
+            action,
+            permission,
+            duration,
+        )
+
+    def delegate(self, permission="research.web", duration=3600):
+        """CEO delegates a permission to KAIA. Returns the delegation ID."""
+
+        return self.permissions.delegate_permission(
+            permission,
+            self.delegation_grant(
+                "delegate_permission", permission, duration
+            ),
+        )
+
+    def withdraw_delegation(self, permission="research.web"):
+        """CEO takes the delegation back. Returns the result counts."""
+
+        return self.permissions.revoke_delegation(
+            permission,
+            self.delegation_grant("revoke_delegation", permission),
+        )
+
+    def ceo_grants(self, agent_id, permission):
+        """CEO grants a permission to one agent directly."""
+
+        return self.permissions.grant_permission(
+            agent_id,
+            permission,
+            issue_grant(
+                self.authentication,
+                self.authority,
+                self.ceo_key,
+                agent_id,
+                "grant_permission",
+                permission,
+            ),
+        )
+
+    def ceo_revokes(self, agent_id, permission):
+        """CEO revokes a permission from one agent directly."""
+
+        return self.permissions.revoke_permission(
+            agent_id,
+            permission,
+            issue_grant(
+                self.authentication,
+                self.authority,
+                self.ceo_key,
+                agent_id,
+                "revoke_permission",
+                permission,
+            ),
+        )
+
+    def forge_delegation_grant(self, signing_key=None, **fields):
+        """
+        Sign an arbitrary delegation payload.
+
+        By default it is signed with the real grant key, to show that the
+        permission manager checks the contents itself and does not trust
+        everything the authority could sign.
+        """
+
+        issued_at = int(time.time())
+
+        payload = {
+            "grant_id": secrets.token_urlsafe(16),
+            "principal": "CEO",
+            "issued_at": issued_at,
+            "expires_at": issued_at + 120,
+            "action": "delegate_permission",
+            "target": "KAIA",
+            "permission": "research.web",
+            "duration": 3600,
+        }
+        payload.update(fields)
+
+        signature = (signing_key or self.grant_key).sign(
+            AuthorityManager._encode_payload(payload)
+        )
+
+        return {
+            "payload": payload,
+            "signature": base64.b64encode(signature).decode("ascii"),
+        }
+
+    def delegation_actions(self):
+        """Delegation audit actions, oldest first."""
+
+        return [
+            entry["action"]
+            for entry in reversed(self.permissions.get_delegation_audit())
+        ]
 
 
 @contextmanager
