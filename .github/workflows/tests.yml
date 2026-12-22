@@ -1,0 +1,82 @@
+name: tests
+
+# Runs KAIA's test suite on every push to master, on every pull request,
+# and on demand from the Actions tab. It uses no secrets and cannot write
+# to the repository.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install the dependency
+        run: python -m pip install -r requirements.txt
+
+      - name: Run the tests
+        run: python -m unittest discover -s tests -t .
+
+      - name: Check the tests left no database files behind
+        run: |
+          stray="$(find . -not -path './.git/*' \( -name '*.db' -o -name '*.db-*' \))"
+          if [ -n "$stray" ]; then
+            echo "The tests wrote database files into the source folders:"
+            echo "$stray"
+            exit 1
+          fi
+
+  hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Check no key files are committed
+        run: |
+          keys="$(git ls-files | grep -E '\.(key|pem)$' || true)"
+          if [ -n "$keys" ]; then
+            echo "Key files are committed. Remove them and treat the keys as exposed:"
+            echo "$keys"
+            exit 1
+          fi
+
+      - name: Check no private key text is committed
+        run: |
+          if git grep -nE 'BEGIN [A-Z ]*PRIVATE KEY'; then
+            echo "Private key text is committed. Remove it and treat the key as exposed."
+            exit 1
+          fi
