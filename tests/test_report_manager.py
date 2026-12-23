@@ -122,17 +122,18 @@ class SubmitReportTests(ReportManagerTestCase):
         cases = (
             {"name": None},
             {"name": 5},
+            {"name": b"bytes"},
             {"outcome": None},
             {"outcome": 5},
+            {"outcome": b"progress"},
             {"content": None},
             {"content": 5},
+            {"content": b"bytes"},
         )
 
         for case in cases:
             with self.subTest(case=case):
-                with self.assertRaises(
-                    (AttributeError, TypeError, ValueError)
-                ):
+                with self.assertRaises(ValueError):
                     self.submit(**case)
 
         self.assertEqual(self.reports.list_reports(), [])

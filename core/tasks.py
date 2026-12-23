@@ -52,6 +52,15 @@ class TaskManager:
     ):
         """Create a new task."""
 
+        for label, value in (
+            ("Task title", title),
+            ("Task description", description),
+            ("Task priority", priority),
+            ("Assignee", assigned_to),
+        ):
+            if not isinstance(value, str):
+                raise ValueError(f"{label} must be text.")
+
         title = title.strip()
         priority = priority.lower().strip()
         assigned_to = assigned_to.strip()
@@ -129,6 +138,9 @@ class TaskManager:
 
     def assign_task(self, task_id, assigned_to):
         """Assign a task to a person or agent."""
+
+        if not isinstance(assigned_to, str):
+            raise ValueError("Assignee must be text.")
 
         assigned_to = assigned_to.strip()
 

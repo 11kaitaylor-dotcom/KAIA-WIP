@@ -82,18 +82,14 @@ class RememberTests(MemoryStoreTestCase):
         self.assertEqual(self.store.recall(), [])
 
     def test_non_text_input_is_refused_and_nothing_is_stored(self):
-        bad_values = (None, 5, 1.5, ["list"], {"a": 1})
+        bad_values = (None, 5, 1.5, b"bytes", ["list"], {"a": 1})
 
         for value in bad_values:
             with self.subTest(value=value):
-                with self.assertRaises(
-                    (AttributeError, TypeError, ValueError)
-                ):
+                with self.assertRaises(ValueError):
                     self.store.remember(value, "content")
 
-                with self.assertRaises(
-                    (AttributeError, TypeError, ValueError)
-                ):
+                with self.assertRaises(ValueError):
                     self.store.remember("notes", value)
 
         self.assertEqual(self.store.recall(), [])
@@ -242,13 +238,24 @@ class RecallTests(MemoryStoreTestCase):
                 with self.assertRaises(ValueError):
                     self.store.recall(limit=limit)
 
-    def test_a_limit_that_is_not_a_number_is_refused(self):
+    def test_a_limit_that_is_not_a_whole_number_is_refused(self):
         self.fill()
 
-        for limit in ("5", None, [1]):
+        for limit in ("5", None, [1], 2.5, True, False):
             with self.subTest(limit=limit):
-                with self.assertRaises((TypeError, ValueError)):
+                with self.assertRaises(ValueError):
                     self.store.recall(limit=limit)
+
+    def test_a_search_or_category_that_is_not_text_is_refused(self):
+        self.fill()
+
+        for value in (5, 1.5, b"bytes", ["x"], True, 0):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.store.recall(search=value)
+
+                with self.assertRaises(ValueError):
+                    self.store.recall(category=value)
 
     def test_search_matches_part_of_the_content(self):
         self.fill()
@@ -338,6 +345,59 @@ class RecallTests(MemoryStoreTestCase):
             [],
         )
 
+    def test_percent_in_a_search_matches_only_a_real_percent(self):
+        self.store.remember("notes", "50% off")
+        self.store.remember("notes", "5000 items")
+
+        self.assertEqual(
+            self.contents(self.store.recall(search="50%")), ["50% off"]
+        )
+        self.assertEqual(
+            self.contents(self.store.recall(search="%")), ["50% off"]
+        )
+
+    def test_underscore_in_a_search_matches_only_a_real_underscore(self):
+        self.store.remember("notes", "a_b")
+        self.store.remember("notes", "axb")
+
+        self.assertEqual(
+            self.contents(self.store.recall(search="a_b")), ["a_b"]
+        )
+        self.assertEqual(
+            self.contents(self.store.recall(search="_")), ["a_b"]
+        )
+
+    def test_backslash_in_a_search_matches_only_a_real_backslash(self):
+        self.store.remember("notes", "path C:\\temp")
+        self.store.remember("notes", "path C:/temp")
+        self.store.remember("notes", "100%\\_done")
+
+        self.assertEqual(
+            self.contents(self.store.recall(search="C:\\t")),
+            ["path C:\\temp"],
+        )
+        self.assertEqual(
+            self.contents(self.store.recall(search="\\")),
+            ["100%\\_done", "path C:\\temp"],
+        )
+
+    def test_a_search_made_only_of_special_characters_finds_exact_text(self):
+        self.store.remember("notes", "100%\\_done")
+        self.store.remember("notes", "100 percent done")
+
+        self.assertEqual(
+            self.contents(self.store.recall(search="100%\\_d")),
+            ["100%\\_done"],
+        )
+
+    def test_a_search_with_no_special_characters_still_matches_as_before(self):
+        self.store.remember("notes", "plain text here")
+
+        self.assertEqual(
+            self.contents(self.store.recall(search="text")),
+            ["plain text here"],
+        )
+
     def test_each_row_has_exactly_the_expected_fields(self):
         self.store.remember("notes", "shape")
 
@@ -347,45 +407,6 @@ class RecallTests(MemoryStoreTestCase):
             set(row),
             {"id", "category", "content", "created_at"},
         )
-
-
-class KnownGapTests(MemoryStoreTestCase):
-    """
-    Behaviour that works today but is probably not what is wanted.
-
-    These tests describe what the code does now, so a change to it is
-    noticed. When one is fixed on purpose, the test is changed with it.
-    """
-
-    def test_percent_and_underscore_in_a_search_act_as_wildcards(self):
-        self.store.remember("notes", "50% off")
-        self.store.remember("notes", "5000 items")
-        self.store.remember("notes", "a_b")
-        self.store.remember("notes", "axb")
-
-        percent = [r["content"] for r in self.store.recall(search="50%")]
-        underscore = [r["content"] for r in self.store.recall(search="a_b")]
-
-        # A plain "50%" search also matches "5000 items".
-        self.assertEqual(percent, ["5000 items", "50% off"])
-        # A plain "a_b" search also matches "axb".
-        self.assertEqual(underscore, ["axb", "a_b"])
-
-    def test_bytes_are_accepted_and_stored_as_a_blob(self):
-        # bytes has a .strip() method, so it passes the checks. The value
-        # lands in a TEXT column as a BLOB and a text search cannot find it.
-        self.store.remember(b"raw", "content")
-
-        (row,) = self.store.recall()
-
-        self.assertEqual(row["category"], b"raw")
-        self.assertEqual(self.store.recall(category="raw"), [])
-
-    def test_a_search_of_only_a_percent_sign_matches_everything(self):
-        self.store.remember("notes", "one")
-        self.store.remember("notes", "two")
-
-        self.assertEqual(len(self.store.recall(search="%")), 2)
 
 
 if __name__ == "__main__":

@@ -50,6 +50,14 @@ class ReportManager:
     ):
         """Submit a report for an assigned task."""
 
+        for label, value in (
+            ("Agent name", agent_name),
+            ("Report outcome", outcome),
+            ("Report content", content),
+        ):
+            if not isinstance(value, str):
+                raise ValueError(f"{label} must be text.")
+
         agent_name = agent_name.strip()
         outcome = outcome.lower().strip()
         content = content.strip()

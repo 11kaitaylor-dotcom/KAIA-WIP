@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from agents.manager import AgentManager
-from tests.helpers import FrozenUtc
+from tests.helpers import AuthorityTestCase, FrozenUtc
 
 
 class AgentManagerTestCase(unittest.TestCase):
@@ -110,27 +110,30 @@ class RegisterAgentTests(AgentManagerTestCase):
             (5, "Research", "Analyst"),
             ("Scout", 5, "Analyst"),
             ("Scout", "Research", 5),
+            (b"Scout", "Research", "Analyst"),
+            ("Scout", b"Research", "Analyst"),
+            ("Scout", "Research", b"Analyst"),
         )
 
         for name, department, role in cases:
             with self.subTest(name=name, department=department, role=role):
-                with self.assertRaises(
-                    (AttributeError, TypeError, ValueError)
-                ):
+                with self.assertRaises(ValueError):
                     self.agents.register_agent(name, department, role)
 
         self.assertEqual(self.agents.list_agents(), [])
 
     def test_a_description_that_is_not_text_is_refused(self):
-        for description in (None, 5, ["x"]):
+        for description in (None, 5, ["x"], b"bytes"):
             with self.subTest(description=description):
-                with self.assertRaises((AttributeError, TypeError)):
+                with self.assertRaises(ValueError):
                     self.register(description=description)
 
         self.assertEqual(self.agents.list_agents(), [])
 
     def test_capabilities_must_be_a_list(self):
-        for capabilities in ("search", ("search",), {"search": 1}, 5):
+        for capabilities in (
+            "search", ("search",), {"search": 1}, 5, "", (), {}, 0, False,
+        ):
             with self.subTest(capabilities=capabilities):
                 with self.assertRaises(ValueError):
                     self.register(capabilities=capabilities)
@@ -196,7 +199,9 @@ class RegisterAgentTests(AgentManagerTestCase):
     def test_a_duplicate_name_is_refused_and_the_first_is_kept(self):
         self.register("Scout", "Research", "Analyst")
 
-        with self.assertRaises(Exception):
+        with self.assertRaisesRegex(
+            ValueError, "An agent with that name already exists."
+        ):
             self.register("Scout", "Finance", "Clerk")
 
         self.assertEqual(len(self.agents.list_agents()), 1)
@@ -205,7 +210,7 @@ class RegisterAgentTests(AgentManagerTestCase):
     def test_a_duplicate_after_stripping_is_also_refused(self):
         self.register("Scout")
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             self.register("  Scout  ")
 
         self.assertEqual(len(self.agents.list_agents()), 1)
@@ -453,6 +458,62 @@ class PersistenceTests(AgentManagerTestCase):
             self.agents.list_agents()
 
 
+class RefusedRegistrationLeavesTheDatabaseFreeTests(AuthorityTestCase):
+    """
+    The agent registry and the permission manager share one database file.
+    A refused registration must not leave a write lock behind, or the next
+    permission change fails with "database is locked".
+    """
+
+    def setUp(self):
+        super().setUp()
+
+        # The default wait is five seconds. A lock shows up just as well
+        # after a fraction of that.
+        self.permissions.connection.execute("PRAGMA busy_timeout = 300")
+
+    def test_the_agent_connection_is_not_left_in_a_transaction(self):
+        with self.assertRaises(ValueError):
+            self.agents.register_agent("Staff A", "Research", "Analyst")
+
+        self.assertFalse(self.agents.connection.in_transaction)
+
+    def test_the_ceo_can_grant_a_permission_after_a_refused_duplicate(self):
+        with self.assertRaises(ValueError):
+            self.agents.register_agent("Staff A", "Research", "Analyst")
+
+        self.ceo_grants(self.staff_a, "research.web")
+
+        self.assertTrue(
+            self.permissions.check_permission(self.staff_a, "research.web")
+        )
+
+    def test_a_second_connection_can_write_after_a_refused_duplicate(self):
+        with self.assertRaises(ValueError):
+            self.agents.register_agent("Staff A", "Research", "Analyst")
+
+        other = sqlite3.connect(str(self.db_path), timeout=0.3)
+        self.addCleanup(other.close)
+
+        with other:
+            other.execute(
+                "UPDATE agents SET description = 'written' WHERE id = ?",
+                (self.staff_b,),
+            )
+
+        self.assertEqual(
+            self.agents.get_agent(self.staff_b)["description"], "written"
+        )
+
+    def test_registering_still_works_after_a_refused_duplicate(self):
+        with self.assertRaises(ValueError):
+            self.agents.register_agent("Staff A", "Research", "Analyst")
+
+        new_id = self.agents.register_agent("Staff D", "Research", "Analyst")
+
+        self.assertEqual(self.agents.get_agent(new_id)["name"], "Staff D")
+
+
 class KnownGapTests(AgentManagerTestCase):
     """
     Behaviour that works today but is probably not what is wanted.
@@ -460,12 +521,6 @@ class KnownGapTests(AgentManagerTestCase):
     These tests describe what the code does now, so a change to it is
     noticed. When one is fixed on purpose, the test is changed with it.
     """
-
-    def test_a_duplicate_name_surfaces_as_a_raw_database_error(self):
-        self.register("Scout")
-
-        with self.assertRaises(sqlite3.IntegrityError):
-            self.register("Scout")
 
     def test_names_are_unique_only_when_the_case_matches(self):
         self.register("Scout")
@@ -503,17 +558,6 @@ class KnownGapTests(AgentManagerTestCase):
                 self.assertEqual(agent["id"], 1)
 
         self.assertIsNone(self.agents.get_agent("1abc"))
-
-    def test_falsy_values_that_are_not_lists_count_as_no_capabilities(self):
-        for capabilities in ("", (), {}, 0):
-            with self.subTest(capabilities=capabilities):
-                agent_id = self.register(
-                    f"agent-{capabilities!r}", capabilities=capabilities
-                )
-
-                self.assertEqual(
-                    self.agents.get_agent(agent_id)["capabilities"], []
-                )
 
 
 if __name__ == "__main__":

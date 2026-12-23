@@ -1,4 +1,3 @@
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -518,13 +517,13 @@ class SubmitReportTests(EngineWorkflowTestCase):
         for outcome, content in (
             (None, "x"),
             (5, "x"),
+            (b"completed", "x"),
             ("completed", None),
             ("completed", 5),
+            ("completed", b"bytes"),
         ):
             with self.subTest(outcome=outcome, content=content):
-                with self.assertRaises(
-                    (AttributeError, TypeError, ValueError)
-                ):
+                with self.assertRaises(ValueError):
                     self.kaia.submit_agent_report(
                         task_id, self.agent_a, outcome, content
                     )
@@ -610,6 +609,30 @@ class SubmitReportTests(EngineWorkflowTestCase):
         self.assertEqual(self.status_of(task_b), "failed")
 
 
+class AgentRegistrationTests(EngineWorkflowTestCase):
+
+    def test_a_duplicate_agent_name_is_refused_with_a_clear_error(self):
+        with self.assertRaisesRegex(
+            ValueError, "An agent with that name already exists."
+        ):
+            self.kaia.register_agent("Agent A", "Research", "Analyst")
+
+        self.assertEqual(len(self.kaia.list_agents()), 2)
+
+    def test_the_ceo_database_is_not_locked_by_a_refused_duplicate(self):
+        # The engine's agent registry and permission manager share a file.
+        self.kaia.permissions.connection.execute("PRAGMA busy_timeout = 300")
+
+        with self.assertRaises(ValueError):
+            self.kaia.register_agent("Agent A", "Research", "Analyst")
+
+        # Any write on the shared file would fail if the lock was left.
+        self.assertTrue(
+            self.kaia.update_agent_status(self.agent_b, "paused")
+        )
+        self.assertFalse(self.kaia.agents.connection.in_transaction)
+
+
 class KnownGapTests(EngineWorkflowTestCase):
     """
     Behaviour that works today but is probably not what is wanted.
@@ -668,10 +691,6 @@ class KnownGapTests(EngineWorkflowTestCase):
         task_id = self.kaia.create_task("t", assigned_to="Nobody")
 
         self.assertEqual(self.kaia.get_task(task_id)["assigned_to"], "Nobody")
-
-    def test_a_duplicate_agent_name_surfaces_as_a_raw_database_error(self):
-        with self.assertRaises(sqlite3.IntegrityError):
-            self.kaia.register_agent("Agent A", "Research", "Analyst")
 
 
 if __name__ == "__main__":

@@ -127,16 +127,15 @@ to 90 days, passphrase at least 12 characters, scrypt N=32768 r=8 p=1.
    staff agent can be registered as `KAIA`, `kaia` or `CEO` (names are only
    unique when the case matches). New tasks default to the assignee `KAIA`,
    so an agent called `KAIA` is allowed to report on every task nobody has
-   assigned. A duplicate name surfaces as a raw `sqlite3.IntegrityError`.
-8. **Input checks are partial.** `recall` treats `%` and `_` in a search as
-   wildcards. A task deadline is stored without being checked as a date. A
-   task's assignee can be any text, not only a real agent. The database does
-   not link reports to tasks or agents, so a report can outlive its task and
-   `ReportManager` on its own accepts a report for a task or agent that does
-   not exist (the engine adds those checks). Bytes pass the text checks in
-   `remember`. Wrong-typed input is refused, but with whichever exception
-   Python happens to raise (`AttributeError`, `TypeError`) rather than a
-   clear `ValueError`.
+   assigned.
+8. **Some input checks are still missing.** A task deadline is stored
+   without being checked as a date. A task's assignee can be any text, not
+   only a real agent. The database does not link reports to tasks or
+   agents, so a report can outlive its task and `ReportManager` on its own
+   accepts a report for a task or agent that does not exist (the engine adds
+   those checks). Lookups by ID quietly convert `"1"`, `1.0` and `True` to
+   the number 1 (sessions refuse them). A task can be moved between any two
+   statuses by the engine, and a retired agent can be made active again.
 
 ## Working agreements
 
@@ -183,13 +182,21 @@ python3 -m core.engine                           # start KAIA's core
 6. Tests for memory, tasks, reports, the agent registry and the engine's
    task and report workflow (213 tests), including a frozen-clock helper
    for the modules that stamp rows with the current time.
+7. Fixes found by those tests: a refused duplicate agent name no longer
+   leaves the shared database locked (before, the next permission grant
+   failed with "database is locked"); memory search no longer treats `%` and
+   `_` as wildcards; wrong-typed text input (including bytes) is refused with
+   a clear `ValueError`; a non-list `capabilities` such as `""` or `0` is
+   refused instead of quietly becoming an empty list.
 
 ## Next steps, roughly in order
 
-1. Fix the gaps in limits 7 and 8, each with its test changed alongside.
-   Some need a decision first: whether the names `KAIA` and `CEO` are
-   reserved, whether names are unique ignoring case, and whether a retired
-   agent may ever be made active again (today it can).
+1. Close the gaps in limits 7 and 8, each with its test changed alongside.
+   Each needs a decision first: whether the names `KAIA` and `CEO` are
+   reserved, whether names are unique ignoring case, whether a retired
+   agent may ever be made active again, what format a deadline must have,
+   and whether reports should be tied to real tasks and agents in the
+   database.
 2. Decide how KAIA herself authenticates when calling the `kaia_*` methods.
 3. Move databases out of the source folders into a data folder.
 4. Build the first real tool, behind a permission, with the key and database
@@ -205,14 +212,15 @@ python3 -m core.engine                           # start KAIA's core
 Update this when you run the checks.
 
 - 23 Dec 2026: the memory, task, report, registry and engine-workflow tests
-  (213 new, 515 in total) pass on Python 3.12 in the assistant's workspace
-  and leave no database files behind. They were checked by deliberately
-  breaking the code 142 ways, one at a time; 140 were caught. The other
-  two cannot be seen from outside: the `priority` column default in
-  `core/tasks.py` (the code always supplies a priority) and the engine's
-  second outcome check, which repeats the one inside `ReportManager` and
-  gives the same error. These tests have not yet been run on the phone or in
-  GitHub Actions.
+  (219 new, 521 in total after the fixes in history item 7) pass on Python
+  3.12 and 3.13 in the assistant's workspace and leave no database files
+  behind. They were checked by deliberately breaking the code 178 ways, one
+  at a time. All were caught except three that cannot be seen from outside:
+  the `priority` column default in `core/tasks.py` (the code always supplies
+  a priority), the engine's second outcome check (it repeats the one inside
+  `ReportManager` and gives the same error), and a commit added after a
+  rollback. These tests have not yet been run on the phone or in GitHub
+  Actions.
 - 23 Dec 2026: the first GitHub Actions run (commit `fd596fd`) passed all
   four jobs: the tests on Python 3.12, 3.13 and 3.14, and the repository
   hygiene checks. A fresh clone of that commit also passes all 302 tests with

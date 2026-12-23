@@ -140,19 +140,21 @@ class CreateTaskTests(TaskManagerTestCase):
             {"title": None},
             {"title": 5},
             {"title": ["list"]},
+            {"title": b"bytes"},
             {"title": "t", "description": None},
             {"title": "t", "description": 5},
+            {"title": "t", "description": b"bytes"},
             {"title": "t", "priority": None},
             {"title": "t", "priority": 5},
+            {"title": "t", "priority": b"high"},
             {"title": "t", "assigned_to": None},
             {"title": "t", "assigned_to": 5},
+            {"title": "t", "assigned_to": b"bytes"},
         )
 
         for case in cases:
             with self.subTest(case=case):
-                with self.assertRaises(
-                    (AttributeError, TypeError, ValueError)
-                ):
+                with self.assertRaises(ValueError):
                     self.tasks.create_task(**case)
 
         self.assertEqual(self.tasks.list_tasks(), [])
@@ -408,9 +410,9 @@ class AssignTaskTests(TaskManagerTestCase):
     def test_an_assignee_that_is_not_text_is_refused(self):
         task_id = self.tasks.create_task("t", assigned_to="Agent A")
 
-        for assignee in (None, 5):
+        for assignee in (None, 5, b"bytes"):
             with self.subTest(assignee=assignee):
-                with self.assertRaises((AttributeError, TypeError)):
+                with self.assertRaises(ValueError):
                     self.tasks.assign_task(task_id, assignee)
 
         self.assertEqual(

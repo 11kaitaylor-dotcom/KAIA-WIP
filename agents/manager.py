@@ -52,6 +52,15 @@ class AgentManager:
     ):
         """Register a new specialist agent."""
 
+        for label, value in (
+            ("Name", name),
+            ("Department", department),
+            ("Role", role),
+            ("Description", description),
+        ):
+            if not isinstance(value, str):
+                raise ValueError(f"{label} must be text.")
+
         name = name.strip()
         department = department.strip()
         role = role.strip()
@@ -61,7 +70,8 @@ class AgentManager:
                 "Name, department and role are required."
             )
 
-        capabilities = capabilities or []
+        if capabilities is None:
+            capabilities = []
 
         if not isinstance(capabilities, list):
             raise ValueError("Capabilities must be a list.")
@@ -78,29 +88,37 @@ class AgentManager:
             timezone.utc
         ).isoformat(timespec="seconds")
 
-        cursor = self.connection.execute(
-            """
-            INSERT INTO agents (
-                name,
-                department,
-                role,
-                description,
-                capabilities,
-                created_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                name,
-                department,
-                role,
-                description.strip(),
-                json.dumps(capabilities),
-                created_at
-            )
-        )
+        # "with" commits on success and rolls back on failure. Without the
+        # rollback a refused duplicate would leave this connection holding a
+        # write lock on a file the permission manager shares.
+        try:
+            with self.connection:
+                cursor = self.connection.execute(
+                    """
+                    INSERT INTO agents (
+                        name,
+                        department,
+                        role,
+                        description,
+                        capabilities,
+                        created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        name,
+                        department,
+                        role,
+                        description.strip(),
+                        json.dumps(capabilities),
+                        created_at
+                    )
+                )
 
-        self.connection.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(
+                "An agent with that name already exists."
+            ) from exc
 
         return cursor.lastrowid
 

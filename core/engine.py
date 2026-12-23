@@ -246,6 +246,9 @@ class KAIAEngine:
         if task["status"] in ("completed", "cancelled"):
             raise ValueError("Task is already closed.")
 
+        if not isinstance(outcome, str):
+            raise ValueError("Invalid report outcome.")
+
         outcome = outcome.lower().strip()
 
         status_mapping = {

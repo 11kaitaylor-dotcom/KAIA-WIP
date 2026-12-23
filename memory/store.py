@@ -39,6 +39,9 @@ class MemoryStore:
     def remember(self, category, content):
         """Save a new memory and return its ID."""
 
+        if not isinstance(category, str) or not isinstance(content, str):
+            raise ValueError("Category and content must be text.")
+
         category = category.strip()
         content = content.strip()
 
@@ -63,15 +66,24 @@ class MemoryStore:
     def recall(self, search=None, category=None, limit=20):
         """Retrieve memories, optionally filtering the results."""
 
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("Limit must be a whole number.")
+
         if limit < 1:
             raise ValueError("Limit must be at least 1.")
+
+        if search is not None and not isinstance(search, str):
+            raise ValueError("Search must be text.")
+
+        if category is not None and not isinstance(category, str):
+            raise ValueError("Category must be text.")
 
         query = "SELECT * FROM memories WHERE 1=1"
         parameters = []
 
         if search:
-            query += " AND content LIKE ?"
-            parameters.append(f"%{search}%")
+            query += " AND content LIKE ? ESCAPE '\\'"
+            parameters.append(f"%{self._escape_like(search)}%")
 
         if category:
             query += " AND category = ?"
@@ -85,6 +97,16 @@ class MemoryStore:
         ).fetchall()
 
         return [dict(row) for row in rows]
+
+    @staticmethod
+    def _escape_like(text):
+        """Make % and _ in a search match themselves, not any text."""
+
+        return (
+            text.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
 
     def close(self):
         """Close the database connection."""
