@@ -117,14 +117,14 @@ Working and tested:
 - Engine-issued agent sessions, so a caller cannot choose its identity.
 - Tool registry, permission-checked execution and tool auditing.
 - Encrypted CEO key storage and the signing console.
+- Automated tests on every push to `master` through GitHub Actions
+  (Python 3.12 to 3.14).
 
 Present but not yet tested:
 
 - Persistent SQLite-backed memory.
 - Task lifecycle and management.
 - Agent reports.
-- A GitHub Actions workflow that runs the tests on every push (added; first
-  run not yet confirmed).
 
 Not yet built:
 

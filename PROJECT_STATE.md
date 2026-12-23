@@ -162,23 +162,25 @@ python3 -m core.engine                           # start KAIA's core
 
 ## Next steps, roughly in order
 
-1. Confirm the first GitHub Actions run is green, and record it below.
-2. Tests for memory, tasks, reports and the agent registry.
-3. Decide how KAIA herself authenticates when calling the `kaia_*` methods.
-4. Move databases out of the source folders into a data folder.
-5. Build the first real tool, behind a permission, with the key and database
+1. Tests for memory, tasks, reports and the agent registry.
+2. Decide how KAIA herself authenticates when calling the `kaia_*` methods.
+3. Move databases out of the source folders into a data folder.
+4. Build the first real tool, behind a permission, with the key and database
    folders fenced off from it.
-6. Signed permission records (limit 1 above).
-7. Choose the model layer: which runtime, and whether any model runs on the
+5. Signed permission records (limit 1 above).
+6. Choose the model layer: which runtime, and whether any model runs on the
    phone. This is undecided.
-8. Interface (text first, then voice).
-9. Key rotation and a recovery story.
+7. Interface (text first, then voice).
+8. Key rotation and a recovery story.
 
 ## Verification record
 
 Update this when you run the checks.
 
-- 22 Dec 2026: 302 tests pass on Python 3.12 and 3.13 (clean Linux
-  environment). On Python 3.14 in Termux, all but one passed; that test was
-  fixed afterwards and the fix is not yet confirmed on the phone.
-- The GitHub Actions workflow has not yet run on GitHub.
+- 23 Dec 2026: the first GitHub Actions run (commit `fd596fd`) passed all
+  four jobs: the tests on Python 3.12, 3.13 and 3.14, and the repository
+  hygiene checks. A fresh clone of that commit also passes all 302 tests with
+  no database files left behind.
+- 22 Dec 2026: on Python 3.14 in Termux, all but one test passed. That test
+  was fixed afterwards (it was reading the phone's real terminal). The fixed
+  version has not been re-run on the phone itself.
