@@ -4,7 +4,7 @@ The handover note. Read this first, and update it whenever behaviour changes.
 It separates what is **verified** (tests exist and pass) from what is merely
 **present** or **intended**, because the two are easy to confuse.
 
-Last updated: 22 December 2026.
+Last updated: 23 December 2026.
 
 ## In one paragraph
 
@@ -29,10 +29,11 @@ in the tests is a stand-in.
 | Encrypted CEO key storage | Verified | `ceo/keystore.py` | `tests/test_keystore.py` |
 | CEO console (`python3 -m ceo`) | Verified | `ceo/` | `tests/test_ceo_console.py`, `tests/test_ceo_cli.py` |
 | Trusted public keys for the engine | Verified | `core/trust.py` | `tests/test_trust.py`, `tests/test_engine_trust.py` |
-| Agent registry (`agents/manager.py`) | Verified indirectly | `agents/manager.py` | used by most tests, no dedicated test file |
-| Persistent memory | **Present, untested** | `memory/store.py` | none |
-| Task management | **Present, untested** | `core/tasks.py` | none |
-| Agent reports | **Present, untested** | `core/reports.py` | none |
+| Agent registry | Verified | `agents/manager.py` | `tests/test_agent_manager.py` |
+| Persistent memory | Verified | `memory/store.py` | `tests/test_memory_store.py` |
+| Task management | Verified | `core/tasks.py` | `tests/test_task_manager.py` |
+| Agent reports | Verified | `core/reports.py` | `tests/test_report_manager.py` |
+| Engine task and report workflow (who may be assigned a task, who may report on it, how a report moves the task's status) | Verified | `core/engine.py` | `tests/test_engine_workflow.py` |
 | Language model, reasoning, planning | **Not built** | — | — |
 | Natural-language or voice interface | **Not built** | `interface/` is an empty folder | — |
 | Real tools (files, web, shell, …) | **Not built** | — | — |
@@ -42,6 +43,12 @@ in the tests is a stand-in.
 Tests: run `python3 -m unittest discover -s tests -t .`. All tests use
 temporary databases; none may write `.db` files into the source folders (CI
 checks this).
+
+"Verified" for memory, tasks, reports and the registry means their *current*
+behaviour is pinned by tests. It does not mean that behaviour is ideal: see
+limits 7 and 8 below. Each of those test files ends with a `KnownGapTests`
+class that describes today's behaviour where it is probably wrong. When one
+of those is fixed on purpose, its test is changed in the same commit.
 
 ## How authority works
 
@@ -116,6 +123,20 @@ to 90 days, passphrase at least 12 characters, scrypt N=32768 r=8 p=1.
    built. Python cannot reliably wipe a passphrase from memory.
 6. **A newer delegation does not extend grants made under an older one.**
    Those lapse on their own schedule and KAIA must grant again.
+7. **Agent names are not reserved and tasks are tied to agents by name.** A
+   staff agent can be registered as `KAIA`, `kaia` or `CEO` (names are only
+   unique when the case matches). New tasks default to the assignee `KAIA`,
+   so an agent called `KAIA` is allowed to report on every task nobody has
+   assigned. A duplicate name surfaces as a raw `sqlite3.IntegrityError`.
+8. **Input checks are partial.** `recall` treats `%` and `_` in a search as
+   wildcards. A task deadline is stored without being checked as a date. A
+   task's assignee can be any text, not only a real agent. The database does
+   not link reports to tasks or agents, so a report can outlive its task and
+   `ReportManager` on its own accepts a report for a task or agent that does
+   not exist (the engine adds those checks). Bytes pass the text checks in
+   `remember`. Wrong-typed input is refused, but with whichever exception
+   Python happens to raise (`AttributeError`, `TypeError`) rather than a
+   clear `ValueError`.
 
 ## Working agreements
 
@@ -159,10 +180,16 @@ python3 -m core.engine                           # start KAIA's core
 4. Encrypted CEO key storage and the signing console.
 5. GitHub Actions workflow running the tests on Python 3.12–3.14, plus
    checks that no database, key file or private key text is committed.
+6. Tests for memory, tasks, reports, the agent registry and the engine's
+   task and report workflow (213 tests), including a frozen-clock helper
+   for the modules that stamp rows with the current time.
 
 ## Next steps, roughly in order
 
-1. Tests for memory, tasks, reports and the agent registry.
+1. Fix the gaps in limits 7 and 8, each with its test changed alongside.
+   Some need a decision first: whether the names `KAIA` and `CEO` are
+   reserved, whether names are unique ignoring case, and whether a retired
+   agent may ever be made active again (today it can).
 2. Decide how KAIA herself authenticates when calling the `kaia_*` methods.
 3. Move databases out of the source folders into a data folder.
 4. Build the first real tool, behind a permission, with the key and database
@@ -177,6 +204,15 @@ python3 -m core.engine                           # start KAIA's core
 
 Update this when you run the checks.
 
+- 23 Dec 2026: the memory, task, report, registry and engine-workflow tests
+  (213 new, 515 in total) pass on Python 3.12 in the assistant's workspace
+  and leave no database files behind. They were checked by deliberately
+  breaking the code 142 ways, one at a time; 140 were caught. The other
+  two cannot be seen from outside: the `priority` column default in
+  `core/tasks.py` (the code always supplies a priority) and the engine's
+  second outcome check, which repeats the one inside `ReportManager` and
+  gives the same error. These tests have not yet been run on the phone or in
+  GitHub Actions.
 - 23 Dec 2026: the first GitHub Actions run (commit `fd596fd`) passed all
   four jobs: the tests on Python 3.12, 3.13 and 3.14, and the repository
   hygiene checks. A fresh clone of that commit also passes all 302 tests with

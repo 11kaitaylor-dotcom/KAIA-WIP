@@ -109,7 +109,9 @@ language model, a user interface or any real tools.
 Working and tested:
 
 - Central application engine and identity.
-- Agent registry.
+- Agent registry, persistent memory, task management and agent reports,
+  including the engine's rules for who may be assigned a task and who may
+  report on it.
 - Default-deny permissions with an audit trail.
 - Ed25519 challenge–response authentication.
 - Signed, single-use, action-specific authority grants.
@@ -119,12 +121,6 @@ Working and tested:
 - Encrypted CEO key storage and the signing console.
 - Automated tests on every push to `master` through GitHub Actions
   (Python 3.12 to 3.14).
-
-Present but not yet tested:
-
-- Persistent SQLite-backed memory.
-- Task lifecycle and management.
-- Agent reports.
 
 Not yet built:
 

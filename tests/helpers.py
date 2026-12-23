@@ -12,6 +12,7 @@ import secrets
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -290,3 +291,52 @@ def isolated_engine_databases(folder):
         ReportManager=partial(ReportManager, db_path=folder / "reports.db"),
     ):
         yield
+
+
+class FrozenUtc:
+    """
+    Control the "now" that one KAIA module reads from datetime.now().
+
+    The memory, task, report and agent modules stamp rows with the current
+    UTC time and have no clock parameter. This replaces the module's
+    datetime with one that returns a time the test sets, so timestamps can be
+    checked exactly and a test can move time forward between two calls.
+
+        with FrozenUtc("core.tasks", 2026, 1, 2, 3, 4, 5) as clock:
+            ...
+            clock.set(2026, 1, 2, 4, 0, 0)
+    """
+
+    def __init__(self, module_name, *start):
+        self.module_name = module_name
+        self.moment = datetime(*start, tzinfo=timezone.utc)
+        self._patch = None
+
+    def set(self, *moment):
+        self.moment = datetime(*moment, tzinfo=timezone.utc)
+
+    def __enter__(self):
+        owner = self
+
+        class _Frozen(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                if tz is not None:
+                    return owner.moment.astimezone(tz)
+
+                # Like the real datetime.now(): no time zone given means a
+                # plain local time with no zone attached. The pretend local
+                # zone is five hours ahead of UTC, so code that forgets to
+                # ask for UTC produces a visibly wrong timestamp.
+                local = owner.moment.astimezone(
+                    timezone(timedelta(hours=5))
+                )
+                return local.replace(tzinfo=None)
+
+        self._patch = mock.patch(f"{self.module_name}.datetime", _Frozen)
+        self._patch.start()
+        return self
+
+    def __exit__(self, *exc_info):
+        self._patch.stop()
+        return False
